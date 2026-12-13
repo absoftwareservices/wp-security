@@ -39,7 +39,7 @@ export class FeedRateLimitedError extends Error {
  * Starts the download of the Production feed and returns its body as a stream (never buffered here).
  * Sends the key only as an Authorization header to the fixed Wordfence URL; no redirects, no cookies.
  */
-export async function fetchWordfenceFeed(apiKey: string, http: typeof fetch = fetch): Promise<NodeJS.ReadableStream> {
+export async function fetchWordfenceFeed(apiKey: string, http: typeof fetch = fetch, timeoutMs: number = FEED_TIMEOUT_MS): Promise<NodeJS.ReadableStream> {
   const key = typeof apiKey === 'string' ? apiKey.trim() : '';
   // Printable ASCII only: also keeps header injection (CR/LF) out.
   if (key.length === 0 || key.length > 200 || !/^[\x21-\x7e]+$/.test(key)) throw new FeedError('bad-key');
@@ -50,7 +50,7 @@ export async function fetchWordfenceFeed(apiKey: string, http: typeof fetch = fe
       headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': USER_AGENT },
       redirect: 'error',
       credentials: 'omit',
-      signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     // Never forward the underlying error: its text can carry request details.

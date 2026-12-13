@@ -77,6 +77,10 @@ function compareParts(a: Part[], b: Part[]): Comparison {
   return a.length > b.length ? c : (-c as Comparison);
 }
 
+/**
+ * WARNING: throws TypeError on non-versions. Never call with site-derived strings: use
+ * compareVersionsSafe, which returns 'unknown' instead.
+ */
 export function compareVersions(a: string, b: string): Comparison {
   const pa = parse(a, false);
   const pb = parse(b, false);
@@ -110,7 +114,10 @@ function bound(c: Comparison | 'unknown', inclusive: boolean, side: 'lower' | 'u
   return side === 'lower' ? c > 0 : c < 0;
 }
 
-/** Boolean view: true only when the version is definitely inside. Use rangeContains to tell "outside" from "can't tell". */
+/**
+ * WARNING: returns false when the answer is unknown. Checks MUST use rangeContains and map 'unknown'
+ * to "couldn't tell"; false here does not mean "not affected".
+ */
 export function inRange(version: string, range: VersionRange): boolean {
   return rangeContains(version, range) === true;
 }

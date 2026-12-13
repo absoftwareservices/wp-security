@@ -43,7 +43,7 @@ export interface VulnMatch {
 export const MAX_FEED_BYTES = 512 * 1024 * 1024; // reported size ~117 MB; fail rather than truncate
 export const MAX_FEED_RECORDS = 250_000;
 export const MAX_INDEX_ENTRIES = 500_000; // component entries across all keys
-export const MAX_SOFTWARE_PER_RECORD = 200;
+export const MAX_SOFTWARE_PER_RECORD = 5000; // beyond this the build FAILS (never skips the record)
 export const MAX_RANGES_PER_SOFTWARE = 50;
 export const MAX_PATCHED_VERSIONS = 50;
 export const MAX_NOTICES = 20;
@@ -89,7 +89,14 @@ const indexSchema = z
   .superRefine((idx, ctx) => {
     for (const [key, recs] of Object.entries(idx.records)) {
       for (const r of recs) {
-        if (r.noticeRefs.some((n) => n >= idx.notices.length)) ctx.addIssue({ code: 'custom', message: `dangling notice ref in ${key}` });
+        if (r.noticeRefs.some((n) => n >= idx.notices.length)) {
+          ctx.addIssue({ code: 'custom', message: `dangling notice ref in ${key}` });
+          continue;
+        }
+        // Attribution is a licence condition: Defiant on every record, MITRE whenever CVE data is shown.
+        const holders = new Set(r.noticeRefs.map((n) => idx.notices[n]!.holder));
+        if (!holders.has('defiant')) ctx.addIssue({ code: 'custom', message: `record in ${key} has no Defiant notice` });
+        if (r.cve !== undefined && !holders.has('mitre')) ctx.addIssue({ code: 'custom', message: `CVE record in ${key} has no MITRE notice` });
       }
     }
   });
@@ -158,12 +165,23 @@ function normBound(v: unknown, stats: BuildStats): string {
   return '?';
 }
 
+/** Catch-all "can't tell" range: every version of the component becomes 'uncertain'. */
+const SENTINEL_RANGE: VersionRange = { from: '?', fromInclusive: true, to: '?', toInclusive: true };
+
+/**
+ * Never drops information silently: an unreadable entry, an overflow past the cap, or no entries at
+ * all ends with the sentinel as the last kept range, so the component reads "couldn't tell".
+ */
 function rangesOf(av: unknown, stats: BuildStats): VersionRange[] {
   const entries = Array.isArray(av) ? av : av && typeof av === 'object' ? Object.values(av) : [];
   const out: VersionRange[] = [];
-  for (const e of entries.slice(0, MAX_RANGES_PER_SOFTWARE)) {
+  let lossy = entries.length === 0;
+  for (const e of entries) {
     const p = rangeInSchema.safeParse(e);
-    if (!p.success) continue;
+    if (!p.success) {
+      lossy = true;
+      continue;
+    }
     out.push({
       from: normBound(p.data.from_version, stats),
       fromInclusive: p.data.from_inclusive ?? true, // wider is the safe side
@@ -171,7 +189,10 @@ function rangesOf(av: unknown, stats: BuildStats): VersionRange[] {
       toInclusive: p.data.to_inclusive ?? true,
     });
   }
-  return out;
+  if (out.length > MAX_RANGES_PER_SOFTWARE) lossy = true;
+  if (!lossy) return out;
+  stats.unparseableRanges = (stats.unparseableRanges ?? 0) + 1;
+  return [...out.slice(0, MAX_RANGES_PER_SOFTWARE - 1), SENTINEL_RANGE];
 }
 
 function recordLinkOf(references: unknown[] | undefined, id: string): string {
@@ -228,7 +249,7 @@ class Builder {
     if (r.informational === true) return this.skip('informational');
     if (r.published === null) return this.skip('unpublished');
     if (!ID_RE.test(r.id)) return this.skip('invalid-id');
-    if (r.software.length > MAX_SOFTWARE_PER_RECORD) return this.skip('too-many-software');
+    if (r.software.length > MAX_SOFTWARE_PER_RECORD) throw new FeedError('too-large');
 
     // Attribution is part of the licence: a record we cannot attribute is not republished.
     const defiant = r.copyrights?.defiant ? this.noticeIndex('defiant', r.copyrights.defiant) : undefined;
@@ -265,10 +286,6 @@ class Builder {
         continue;
       }
       const ranges = rangesOf(s.data.affected_versions, this.stats);
-      if (ranges.length === 0) {
-        this.stats.skippedSoftware = (this.stats.skippedSoftware ?? 0) + 1;
-        continue;
-      }
       const patched = (s.data.patched_versions ?? [])
         .filter((v): v is string => typeof v === 'string' && v.length <= 64 && compareVersionsSafe(v, '0') !== 'unknown')
         .slice(0, MAX_PATCHED_VERSIONS);
@@ -284,6 +301,14 @@ class Builder {
     this.entries += staged.length;
     this.stats.recordsIndexed++;
   }
+}
+
+function toFeedError(e: unknown): FeedError {
+  if (e instanceof FeedError) return e;
+  const x = e as { name?: unknown; code?: unknown; cause?: { name?: unknown } } | null;
+  const names = [x?.name, x?.cause?.name];
+  if (names.includes('TimeoutError') || names.includes('AbortError') || x?.code === 'ABORT_ERR') return new FeedError('timeout');
+  return new FeedError('malformed');
 }
 
 /**
@@ -320,12 +345,11 @@ export async function buildIndex(
       builder.add(item.value);
     }
   } catch (e) {
-    throw e instanceof FeedError ? e : new FeedError('malformed');
+    throw toFeedError(e);
   } finally {
     for (const s of [feed as Readable, counter, parsed, objects]) s.destroy?.();
   }
-  if (pipeError instanceof FeedError) throw pipeError;
-  if (pipeError) throw new FeedError('malformed');
+  if (pipeError) throw toFeedError(pipeError);
   if (builder.stats.recordsIndexed === 0) throw new FeedError('empty');
   return {
     schemaVersion: 1,
@@ -380,6 +404,11 @@ function fixedIn(record: VulnRecord, version: string): string | undefined {
   return best;
 }
 
+/**
+ * WARNING: returns [] when the answer is unknown (unreadable installed version, or only records with
+ * an unreadable range). Checks MUST use matchVulnerabilitiesDetailed and map `uncertain` and
+ * `versionUnreadable` to "couldn't tell"; this is the plain brief signature only.
+ */
 export function matchVulnerabilities(
   index: VulnIndex,
   item: { type: 'core' | 'plugin' | 'theme'; slug: string; version: string },

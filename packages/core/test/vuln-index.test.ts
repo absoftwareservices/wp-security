@@ -248,3 +248,84 @@ describe('untrusted feed content', () => {
     expect(index.notices).toHaveLength(1);
   });
 });
+
+describe('fix round 1: caps never drop data silently', () => {
+  const ID = '00000000-0000-4000-8000-000000000001';
+  const rng = (from: string, to: string) => ({ from_version: from, from_inclusive: true, to_version: to, to_inclusive: true });
+
+  it('60 ranges: a version inside range 56 is uncertain, not "not affected"', async () => {
+    const feed = sampleFeed();
+    const av: Record<string, unknown> = {};
+    for (let i = 0; i < 60; i++) av[`r${i}`] = rng(`${i}.0`, `${i}.9`);
+    feed[ID]!.software[0].affected_versions = av;
+    const index = await build(feed);
+    const recs = index.records['plugin:example']![0]!;
+    expect(recs.ranges).toHaveLength(50);
+    expect(() => parseIndex(JSON.parse(JSON.stringify(index)))).not.toThrow();
+    const d = matchVulnerabilitiesDetailed(index, { type: 'plugin', slug: 'example', version: '55.1' });
+    expect(d.matches.length + d.uncertain.length).toBeGreaterThan(0);
+    expect(d.uncertain).toHaveLength(1);
+  });
+
+  it('an invalid range entry makes the component uncertain', async () => {
+    const feed = sampleFeed();
+    feed[ID]!.software[0].affected_versions = { a: 'garbage', b: rng('1.0.0', '1.2.3') };
+    const stats: BuildStats = { recordsSeen: 0, recordsIndexed: 0, skipped: {} };
+    const index = await build(feed, stats);
+    const d = matchVulnerabilitiesDetailed(index, { type: 'plugin', slug: 'example', version: '9.9' });
+    expect(d.uncertain).toHaveLength(1);
+    expect(matchVulnerabilitiesDetailed(index, { type: 'plugin', slug: 'example', version: '1.1' }).matches).toHaveLength(1);
+  });
+
+  it('software with no readable ranges at all is uncertain, not dropped', async () => {
+    const feed = sampleFeed();
+    feed[ID]!.software[0].affected_versions = {};
+    const index = await build(feed);
+    expect(matchVulnerabilitiesDetailed(index, { type: 'plugin', slug: 'example', version: '1.0' }).uncertain).toHaveLength(1);
+  });
+
+  it('a record with more software entries than the cap fails the build', async () => {
+    const feed = sampleFeed();
+    const sw = feed[ID]!.software[0];
+    feed[ID]!.software = Array.from({ length: 5001 }, (_, i) => ({ ...sw, slug: `p${i}` }));
+    await expect(build(feed)).rejects.toMatchObject({ kind: 'too-large' });
+  });
+});
+
+describe('fix round 1: parseIndex enforces attribution', () => {
+  const make = async () => JSON.parse(JSON.stringify(await buildIndex(stream(SAMPLE), NOW)));
+  it('rejects empty noticeRefs', async () => {
+    const j = await make();
+    j.records['theme:exampletheme'][0].noticeRefs = [];
+    expect(() => parseIndex(j)).toThrow();
+  });
+  it('rejects a CVE record without a MITRE ref', async () => {
+    const j = await make();
+    const defiant = j.notices.findIndex((n: any) => n.holder === 'defiant');
+    j.records['plugin:example'][0].noticeRefs = [defiant];
+    expect(() => parseIndex(j)).toThrow();
+  });
+  it('rejects a record with only a MITRE ref', async () => {
+    const j = await make();
+    const mitre = j.notices.findIndex((n: any) => n.holder === 'mitre');
+    j.records['plugin:example'][0].noticeRefs = [mitre];
+    expect(() => parseIndex(j)).toThrow();
+  });
+});
+
+describe('fix round 1: timeout mapping', () => {
+  it('a stalled feed body with a short timeout is reported as timeout, not malformed', async () => {
+    const http = (async (_u: unknown, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"a":'));
+          init?.signal?.addEventListener('abort', () => c.error(init.signal!.reason));
+        },
+      });
+      return new Response(body, { status: 200 });
+    }) as typeof fetch;
+    const { fetchWordfenceFeed } = await import('../src/data/wordfence-feed.js');
+    const s = await fetchWordfenceFeed('k', http, 50);
+    await expect(buildIndex(s, NOW)).rejects.toMatchObject({ kind: 'timeout' });
+  });
+});
