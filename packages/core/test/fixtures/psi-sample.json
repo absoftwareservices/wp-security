@@ -1,0 +1,37 @@
+{
+  "_note": "HAND-WRITTEN from the documented PageSpeed Insights v5 response shape, not captured live. Uses the older 'opportunity' audit shape (details.type 'opportunity' with overallSavingsMs / overallSavingsBytes). Replace with a trimmed live capture as an owner follow-up.",
+  "id": "https://example.com/",
+  "loadingExperience": {
+    "id": "https://example.com/",
+    "metrics": {
+      "LARGEST_CONTENTFUL_PAINT_MS": { "percentile": 3100, "category": "AVERAGE" },
+      "CUMULATIVE_LAYOUT_SHIFT_SCORE": { "percentile": 12, "category": "AVERAGE" },
+      "INTERACTION_TO_NEXT_PAINT": { "percentile": 240, "category": "AVERAGE" },
+      "FIRST_CONTENTFUL_PAINT_MS": { "percentile": 2000, "category": "AVERAGE" }
+    },
+    "overall_category": "AVERAGE"
+  },
+  "originLoadingExperience": {
+    "id": "https://example.com",
+    "metrics": {
+      "LARGEST_CONTENTFUL_PAINT_MS": { "percentile": 2800, "category": "AVERAGE" }
+    }
+  },
+  "lighthouseResult": {
+    "lighthouseVersion": "12.0.0",
+    "categories": { "performance": { "id": "performance", "score": 0.47 } },
+    "audits": {
+      "largest-contentful-paint": { "id": "largest-contentful-paint", "title": "Largest Contentful Paint", "numericValue": 4523.7, "numericUnit": "millisecond" },
+      "cumulative-layout-shift": { "id": "cumulative-layout-shift", "title": "Cumulative Layout Shift", "numericValue": 0.134, "numericUnit": "unitless" },
+      "total-blocking-time": { "id": "total-blocking-time", "title": "Total Blocking Time", "numericValue": 640, "numericUnit": "millisecond" },
+      "server-response-time": { "id": "server-response-time", "title": "Initial server response time was short", "numericValue": 910.5, "numericUnit": "millisecond", "details": { "type": "opportunity", "overallSavingsMs": 810.5 } },
+      "total-byte-weight": { "id": "total-byte-weight", "title": "Avoids enormous network payloads", "numericValue": 3145728, "numericUnit": "byte" },
+      "render-blocking-resources": { "id": "render-blocking-resources", "title": "Eliminate render-blocking resources", "numericValue": 1200, "numericUnit": "millisecond", "details": { "type": "opportunity", "overallSavingsMs": 1200 } },
+      "offscreen-images": { "id": "offscreen-images", "title": "Defer offscreen images", "numericValue": 300, "numericUnit": "millisecond", "details": { "type": "opportunity", "overallSavingsMs": 300, "overallSavingsBytes": 262144 } },
+      "unused-css-rules": { "id": "unused-css-rules", "title": "Reduce unused CSS", "numericValue": 450, "numericUnit": "millisecond", "details": { "type": "opportunity", "overallSavingsMs": 450, "overallSavingsBytes": 98304 } },
+      "uses-text-compression": { "id": "uses-text-compression", "title": "Enable text compression", "numericValue": 0, "numericUnit": "millisecond", "details": { "type": "opportunity", "overallSavingsMs": 0, "overallSavingsBytes": 0 } },
+      "uses-long-cache-ttl": { "id": "uses-long-cache-ttl", "title": "Serve static assets with an efficient cache policy", "numericValue": 51200, "numericUnit": "byte", "details": { "type": "opportunity" } },
+      "viewport": { "id": "viewport", "title": "Has a viewport meta tag", "score": 1 }
+    }
+  }
+}
