@@ -40,13 +40,16 @@ export interface AuditOptions {
   checks?: Check[];
   /** 'host:port' entries exempt from the address and port guards (see FetcherConfig). TESTS ONLY; never from user input. */
   unsafeTestAllowlist?: string[];
-  /** Time limits in milliseconds. Defaults: 30 s per check, 70 s for speed checks, 120 s for all checks together. Tests only. */
-  timeouts?: Partial<{ checkMs: number; speedMs: number; totalMs: number }>;
+  /** Time limits in milliseconds. Defaults: 30 s per check, 70 s for speed checks, 120 s for all checks together, 180 s for the whole scan (detection included). Tests only. */
+  timeouts?: Partial<{ checkMs: number; speedMs: number; totalMs: number; overallMs: number }>;
 }
 
 const CHECK_MS = 30_000;
 const SPEED_MS = 70_000;
 const TOTAL_MS = 120_000;
+const OVERALL_MS = 180_000;
+/** Safety net beyond the overall limit: a report is returned even if something ignores every inner time limit. */
+const BACKSTOP_MS = 5_000;
 const MAX_EVIDENCE_LINES = 20;
 const MAX_FINDINGS_PER_CHECK = 100;
 const REGULAR_LANE = 4;
@@ -57,6 +60,7 @@ const R_FAILED = 'this check failed unexpectedly';
 const R_BUDGET = 'the request budget for this scan was used up';
 const R_TIMEOUT = 'this check did not finish in time';
 const R_NO_TIME = 'the scan ran out of time before this check could run';
+const R_SCAN_TIME = 'the scan ran out of time, so some checks could not be completed';
 
 const GROUP_ORDER = new Map<string, number>(GROUPS.map((g, i) => [g, i]));
 const SEVERITY_ORDER = new Map<string, number>(SEVERITIES.map((s, i) => [s, i]));
@@ -67,15 +71,21 @@ function siteKey(hostname: string): string {
 }
 
 /** Counts a budget-exhausted failure so the report can say the scan was cut short, even when a check swallowed it. */
-function trackFetcher(inner: SafeFetcher): { fetcher: SafeFetcher; budgetHit: () => boolean } {
+function trackFetcher(inner: SafeFetcher): { fetcher: SafeFetcher; budgetHit: () => boolean; close: () => void } {
   let hit = false;
+  let closed = false;
   return {
     budgetHit: () => hit,
+    /** After the report is built, a check that timed out but is still running gets no more requests. */
+    close: () => {
+      closed = true;
+    },
     fetcher: {
       get requestsMade() {
         return inner.requestsMade;
       },
       async fetch(url: string, opts?: FetchOptions): Promise<FetchResult> {
+        if (closed) throw new FetchError('budget-exhausted', 'The scan has finished');
         try {
           return await inner.fetch(url, opts);
         } catch (e) {
@@ -128,6 +138,7 @@ function validateOutcome(check: Check, raw: unknown): Validated | undefined {
   const couldnt = raw.couldntTell === undefined ? [] : raw.couldntTell;
   if (!Array.isArray(couldnt) || couldnt.length > MAX_FINDINGS_PER_CHECK || !couldnt.every((c) => typeof c === 'string')) return undefined;
   const findings: Finding[] = [];
+  const seenIds = new Map<string, number>();
   for (const d of raw.findings as unknown[]) {
     if (!isObject(d)) return undefined;
     const draft = d as Partial<FindingDraft> & Record<string, unknown>;
@@ -148,8 +159,11 @@ function validateOutcome(check: Check, raw: unknown): Validated | undefined {
     if (lines.length > MAX_EVIDENCE_LINES) evidence.push(`...and ${lines.length - MAX_EVIDENCE_LINES} more`);
     const subject = draft.subject === undefined ? '' : cleanText(draft.subject, 80);
     const title = draft.title === undefined ? '' : cleanText(draft.title, 200);
+    const baseId = subject === '' ? check.meta.id : `${check.meta.id}:${subject}`;
+    const nth = (seenIds.get(baseId) ?? 0) + 1;
+    seenIds.set(baseId, nth);
     findings.push({
-      id: subject === '' ? check.meta.id : `${check.meta.id}:${subject}`,
+      id: nth === 1 ? baseId : `${baseId}#${nth}`,
       group: check.meta.group,
       severity: draft.severity as Finding['severity'],
       title: title === '' ? check.meta.title : title,
@@ -219,7 +233,7 @@ function baseReport(target: Target, snapshot: SiteSnapshot | undefined, now: Dat
   return {
     schemaVersion: 1,
     tool: { name: TOOL_NAME, version: TOOL_VERSION },
-    target: { url: target.url.href, finalUrl: cleanText(snapshot?.finalUrl ?? target.url.href, 2000) },
+    target: { url: target.url.href, finalUrl: cleanText(snapshot?.finalUrl ?? target.url.href, 300) },
     scannedAt: now.toISOString(),
     wordpress: { detected: false, signals: [] },
     score: { value: null, counts: { critical: 0, warning: 0, info: 0 } },
@@ -249,18 +263,35 @@ function coverageNote(label: 'plugin' | 'theme', list: DetectedExtension[]): str
 
 export async function runAudit(input: string, options: AuditOptions = {}): Promise<Report> {
   const target = normalizeTarget(input, { unsafeTestAllowlist: options.unsafeTestAllowlist }); // TargetError propagates: nothing was requested
-  const now = options.now ?? new Date();
+  // An invalid date must never make the scan throw (new Date(NaN).toISOString() does): fall back to the real time.
+  const now = options.now instanceof Date && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
+  const overallMs = options.timeouts?.overallMs ?? OVERALL_MS;
+  const overallDeadline = Date.now() + overallMs;
+  const base = options.fetcher ?? createFetcher({ unsafeTestAllowlist: options.unsafeTestAllowlist });
+  const tracked = trackFetcher(base);
   try {
-    return await audit(target, now, options);
-  } catch {
-    // Never throws past this point: an unexpected failure is one honest "couldn't tell", never a score.
+    const s = await settle(() => audit(target, now, options, base, tracked, overallDeadline), overallMs + BACKSTOP_MS);
+    if (s.kind === 'value') return s.value;
+    // Never throws past this point: an unexpected failure or a stuck scan is one honest "couldn't tell", never a score.
     const r = baseReport(target, undefined, now, options.data?.vulnIndex);
-    r.couldntTell = [{ checkId: 'scan.failed', group: 'general', reason: 'the scan failed unexpectedly, so nothing could be checked' }];
+    r.couldntTell =
+      s.kind === 'timeout'
+        ? [{ checkId: 'scan.time', group: 'general', reason: 'the scan ran out of time, so nothing could be reliably checked' }]
+        : [{ checkId: 'scan.failed', group: 'general', reason: 'the scan failed unexpectedly, so nothing could be checked' }];
     return r;
+  } finally {
+    tracked.close();
   }
 }
 
-async function audit(target: Target, now: Date, options: AuditOptions): Promise<Report> {
+async function audit(
+  target: Target,
+  now: Date,
+  options: AuditOptions,
+  base: SafeFetcher,
+  tracked: ReturnType<typeof trackFetcher>,
+  overallDeadline: number,
+): Promise<Report> {
   const emit = (e: ProgressEvent): void => {
     try {
       options.onProgress?.(e);
@@ -268,21 +299,31 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
       /* a broken progress listener never stops the scan */
     }
   };
-  const base = options.fetcher ?? createFetcher({ unsafeTestAllowlist: options.unsafeTestAllowlist });
   const startRequests = base.requestsMade;
-  const tracked = trackFetcher(base);
   const fetcher = tracked.fetcher;
   const requestsMade = (): number => Math.max(0, base.requestsMade - startRequests);
+  let timeHit = false;
+  /** Runs one step, but never past the overall deadline. */
+  const bounded = <T>(run: () => Promise<T>): Promise<Settled<T>> => {
+    const left = overallDeadline - Date.now();
+    if (left <= 0) return Promise.resolve<Settled<T>>({ kind: 'timeout' });
+    return settle(run, left);
+  };
 
   emit({ type: 'stage', stage: 'fetching' });
-  const snapshot = await buildSnapshot(fetcher, target);
-
+  let seen: SiteSnapshot | undefined;
   const stop = (checkId: string, reason: string, extraNotes: string[] = []): Report => {
-    const r = baseReport(target, snapshot, now, options.data?.vulnIndex);
+    const r = baseReport(target, seen, now, options.data?.vulnIndex);
     r.couldntTell = [{ checkId, group: 'general', reason: evidenceLine(reason) }];
     r.notes = [...extraNotes.map((n) => evidenceLine(n)), `Made ${requestsMade()} request${requestsMade() === 1 ? '' : 's'} to the site.`];
     return r;
   };
+
+  const snap = await bounded(() => buildSnapshot(fetcher, target));
+  if (snap.kind === 'timeout') return stop('scan.time', 'the scan ran out of time before the homepage could be read, so nothing could be checked');
+  if (snap.kind === 'error') throw snap.error;
+  const snapshot = snap.value;
+  seen = snapshot;
 
   let final: URL | undefined;
   try {
@@ -325,14 +366,20 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
   let core: DetectedVersion = { tried: [] };
   let found: DetectedExtension[] = [];
   const general: CouldntTell[] = [];
-  try {
-    core = await detectCoreVersion({ snapshot, fetcher, target: checkTarget, memo });
-  } catch {
+  const cv = await bounded(() => detectCoreVersion({ snapshot, fetcher, target: checkTarget, memo }));
+  if (cv.kind === 'value') core = cv.value;
+  else if (cv.kind === 'timeout') {
+    timeHit = true;
+    general.push({ checkId: 'detect.core-version', group: 'general', reason: 'the WordPress version could not be read (the scan ran out of time)' });
+  } else {
     general.push({ checkId: 'detect.core-version', group: 'general', reason: 'the WordPress version could not be read (detection failed unexpectedly)' });
   }
-  try {
-    found = await resolveExtensionVersions(findExtensions(snapshot, core.version), fetcher, checkTarget);
-  } catch {
+  const ex = await bounded(() => resolveExtensionVersions(findExtensions(snapshot, core.version), fetcher, checkTarget));
+  if (ex.kind === 'value') found = ex.value;
+  else if (ex.kind === 'timeout') {
+    timeHit = true;
+    general.push({ checkId: 'detect.extensions', group: 'general', reason: 'plugins and themes could not be listed (the scan ran out of time), so none were checked' });
+  } else {
     general.push({ checkId: 'detect.extensions', group: 'general', reason: 'plugins and themes could not be listed (detection failed unexpectedly), so none were checked' });
   }
   const plugins = found.filter((e) => e.type === 'plugin');
@@ -354,7 +401,7 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
   const groups = options.groups;
   const selected = (options.checks ?? allChecks).filter((c) => groups === undefined || groups.includes(c.meta.group));
   const limits = { checkMs: CHECK_MS, speedMs: SPEED_MS, totalMs: TOTAL_MS, ...options.timeouts };
-  const deadline = Date.now() + limits.totalMs;
+  const deadline = Math.min(Date.now() + limits.totalMs, overallDeadline);
 
   const runOne = async (check: Check): Promise<CheckResult> => {
     const { group, id } = check.meta;
@@ -362,10 +409,14 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
     const ms = Math.min(group === 'speed' ? limits.speedMs : limits.checkMs, deadline - Date.now());
     let result: CheckResult;
     if (ms <= 0) {
+      timeHit = true;
       result = failed(R_NO_TIME);
     } else {
       const s = await settle(() => check.run(ctx), ms);
-      if (s.kind === 'timeout') result = failed(R_TIMEOUT);
+      if (s.kind === 'timeout') {
+        if (Date.now() >= deadline - 2) timeHit = true;
+        result = failed(R_TIMEOUT);
+      }
       else if (s.kind === 'error') result = failed(s.error instanceof FetchError && s.error.kind === 'budget-exhausted' ? R_BUDGET : R_FAILED);
       else {
         let v: Validated | undefined;
@@ -402,10 +453,20 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
     couldntTell.push({ checkId: 'scan.budget', group: 'general', reason: `${R_BUDGET}, so some checks could not be completed` });
   }
 
+  if (timeHit) couldntTell.push({ checkId: 'scan.time', group: 'general', reason: R_SCAN_TIME });
+  // A check group that was left out is unchecked, not clean: say so in the Report itself.
+  if (groups !== undefined) {
+    for (const g of GROUPS) {
+      if (!groups.includes(g)) couldntTell.push({ checkId: `${g}.*`, group: g, reason: `${g} checks were not run in this scan` });
+    }
+  }
+  // Checks ran because they were forced, but the score is a WordPress score: not given for a site that does not look like WordPress.
+  if (!detection.detected) couldntTell.unshift({ checkId: 'detect.forced', group: 'general', reason: "doesn't look like WordPress; checks were forced" });
+
   const score = computeScore(findings);
   const report = baseReport(target, snapshot, now, data.vulnIndex);
   report.wordpress = { detected: detection.detected, signals: detection.signals.map((s) => evidenceLine(s)) };
-  report.score = { value: score.value, counts: score.counts };
+  report.score = { value: detection.detected ? score.value : null, counts: score.counts };
   report.findings = findings;
   report.couldntTell = collapse(couldntTell);
 
@@ -414,7 +475,7 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
     const item: DetectedItem = { type: 'core', slug: 'wordpress' };
     if (core.version !== undefined) {
       item.version = cleanText(core.version, 40);
-      if (core.source) item.versionSource = core.source;
+      if (core.versionSource) item.versionSource = core.versionSource;
       if (core.confidence) item.confidence = core.confidence;
     }
     items.push(item);
@@ -435,9 +496,6 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
   const notes: string[] = [];
   if (snapshot.finalUrl !== snapshot.requestedUrl) {
     notes.push(evidenceLine(`Audited ${snapshot.finalUrl} (${snapshot.requestedUrl} redirected there)`));
-  }
-  if (!detection.detected) {
-    notes.push("This address doesn't look like WordPress; the checks were run because they were forced, so some results may not apply.");
   }
   for (const label of ['plugin', 'theme'] as const) {
     const n = coverageNote(label, found);

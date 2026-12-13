@@ -1,4 +1,4 @@
-import { GROUPS, type Report, type Severity } from '../types.js';
+import { GROUPS, SEVERITIES, type Report, type Severity } from '../types.js';
 import { SCORE_DOC_URL } from '../constants.js';
 import { oneLine } from './sanitize.js';
 
@@ -50,6 +50,11 @@ export interface View {
   cta: { text: string; url: string } | null;
 }
 
+/** A severity from a Report is data: anything outside the known list is shown as info (never used raw in markup). */
+function knownSeverity(s: unknown): Severity {
+  return typeof s === 'string' && (SEVERITIES as readonly string[]).includes(s) ? (s as Severity) : 'info';
+}
+
 /** All hostile-text cleaning happens here; the emitters only add format-specific escaping. */
 export function buildView(report: Report, opts: RenderOptions = {}): View {
   const wp = report.wordpress.detected;
@@ -63,6 +68,13 @@ export function buildView(report: Report, opts: RenderOptions = {}): View {
   } else {
     scoreLine = `${Math.round(report.score.value)}/100`;
     if (!wp) scoreNote = "Forced scan: this address doesn't look like WordPress, so this score may not apply.";
+    const n = report.couldntTell.length;
+    if (n > 0) {
+      const incomplete = report.couldntTell.some((x) => x.checkId === 'scan.budget' || x.checkId === 'scan.time');
+      const items = n === 1 ? '1 item could not be checked and is not counted in this score' : `${n} items could not be checked and are not counted in this score`;
+      const caveat = incomplete ? `This scan was incomplete: ${items}.` : `${items[0]!.toUpperCase()}${items.slice(1)}.`;
+      scoreNote = scoreNote ? `${scoreNote} ${caveat}` : caveat;
+    }
   }
   const c = report.score.counts;
   const counts = `${c.critical} critical, ${c.warning} warning, ${c.info} info`;
@@ -88,7 +100,7 @@ export function buildView(report: Report, opts: RenderOptions = {}): View {
           if (!seenUrls.has(r.url)) { seenUrls.add(r.url); licenceLinks.push(r); }
         }
         return {
-          severity: f.severity,
+          severity: knownSeverity(f.severity),
           title: oneLine(f.title, 300),
           evidence: f.evidence.map((e) => oneLine(e, 600)).filter((e) => e),
           why: oneLine(f.why, 1000),

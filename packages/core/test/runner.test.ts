@@ -9,6 +9,7 @@ import type { PageSpeedClient } from '../src/data/pagespeed.js';
 import { stubFetcher } from './helpers/stub-fetcher.js';
 import { wpSiteRoutes, type WpFixtureOptions } from './helpers/wp-fixture.js';
 import { FIXTURE_NOW } from './helpers/context.js';
+import { renderText, renderMarkdown, renderHtml } from '../src/index.js';
 
 const O = 'https://example.test';
 const now = FIXTURE_NOW;
@@ -102,13 +103,16 @@ describe('runAudit: not WordPress', () => {
     expect(stub.calls).toEqual(['https://shop.example/']);
   });
 
-  it('runs the checks anyway with force, still saying it is not WordPress', async () => {
+  it('runs the checks anyway with force, but gives no score and says why', async () => {
     const stub = stubFetcher(shopifyRoutes);
     const r = await audit('https://shop.example', stub, { force: true });
     expect(stub.calls.length).toBeGreaterThan(5);
     expect(r.wordpress.detected).toBe(false);
-    expect(r.notes.some((n) => /doesn't look like WordPress/.test(n))).toBe(true);
+    expect(r.score.value).toBeNull();
+    expect(r.score.counts).toEqual({ critical: r.findings.filter((f) => f.severity === 'critical').length, warning: r.findings.filter((f) => f.severity === 'warning').length, info: r.findings.filter((f) => f.severity === 'info').length });
+    expect(r.couldntTell.find((c) => c.checkId === 'detect.forced')).toEqual({ checkId: 'detect.forced', group: 'general', reason: "doesn't look like WordPress; checks were forced" });
     expect(r.couldntTell.some((c) => c.checkId === 'detect.wordpress')).toBe(false);
+    expect(renderText(r)).toContain("Not scored: doesn't look like WordPress; checks were forced");
   });
 });
 
@@ -316,5 +320,105 @@ describe('runAudit: extension coverage', () => {
     const r = await audit(O, stubFetcher(wp({ plugins: [{ slug: 'akismet', ver: '5.3', stableTag: '5.3' }, { slug: 'a.b', ver: '1.0' }] })));
     expect(r.detected.some((d) => d.slug.startsWith('('))).toBe(false);
     expect(r.notes.some((n) => /plugins? seen:.*not checked/.test(n))).toBe(true);
+  });
+});
+
+describe('final fix wave: runner (I-1, M-2 to M-6)', () => {
+  const okCheck: Check = {
+    meta: { id: 'security.ok', group: 'security', title: 'Fine', why: 'Because.', fix: ['Do it.'], effort: 'about 5 minutes', canFix: true },
+    run: async () => ({ findings: [{ severity: 'warning', evidence: ['seen'] }] }),
+  };
+  const mk = (id: string, run: Check['run'], group: Check['meta']['group'] = 'security'): Check => ({ meta: { ...okCheck.meta, id, group }, run });
+
+  it('I-1: groups that were left out are said to be unchecked, so no renderer claims nothing was left unchecked', async () => {
+    const r = await audit(O, stubFetcher(wp()), { groups: ['security', 'search', 'upkeep'] });
+    const speed = r.couldntTell.filter((c) => c.group === 'speed');
+    expect(speed).toEqual([{ checkId: 'speed.*', group: 'speed', reason: 'speed checks were not run in this scan' }]);
+    expect(renderText(r)).not.toContain('Nothing was left unchecked');
+    expect(renderMarkdown(r)).not.toContain('Nothing was left unchecked');
+    expect(renderHtml(r)).not.toContain('Nothing was left unchecked');
+    expect(renderText(r)).toContain('not counted in this score');
+  });
+
+  it('I-1: a security-only run lists every other group once', async () => {
+    const r = await audit(O, stubFetcher(wp()), { groups: ['security'] });
+    expect(r.couldntTell.filter((c) => /were not run in this scan/.test(c.reason)).map((c) => c.checkId).sort()).toEqual(['search.*', 'speed.*', 'upkeep.*']);
+  });
+
+  it('I-1: a full run does not add them', async () => {
+    const r = await audit(O, stubFetcher(wp()));
+    expect(r.couldntTell.some((c) => /were not run in this scan/.test(c.reason))).toBe(false);
+  });
+
+  it('M-2: an invalid now never throws and the report has a valid date', async () => {
+    for (const bad of [new Date(NaN), 'yesterday' as unknown as Date, null as unknown as Date]) {
+      const r = await audit(O, stubFetcher(wp()), { now: bad });
+      expect(Number.isNaN(Date.parse(r.scannedAt))).toBe(false);
+    }
+    // the failure path builds its base report from the same date
+    const boom = { get requestsMade(): number { throw new Error('x'); }, fetch: async () => { throw new Error('x'); } };
+    const r = await runAudit(O, { fetcher: boom, now: new Date(NaN) });
+    expect(Number.isNaN(Date.parse(r.scannedAt))).toBe(false);
+    expect(r.couldntTell[0]!.checkId).toBe('scan.failed');
+  });
+
+  it('M-3: a timed-out check cannot make requests after the report is built', async () => {
+    const stub = stubFetcher(wp());
+    let late: unknown = 'no call';
+    const lateCheck = mk('security.late', async (ctx) => {
+      await new Promise((r) => setTimeout(r, 120));
+      try {
+        await ctx.fetcher.fetch(`${O}/late-request`);
+        late = 'went through';
+      } catch (e) {
+        late = e;
+      }
+      return { findings: [] };
+    });
+    const r = await audit(O, stub, { checks: [lateCheck], timeouts: { checkMs: 20 } });
+    const made = stub.requestsMade;
+    expect(r.notes).toContain(`Made ${made} request${made === 1 ? '' : 's'} to the site.`);
+    await new Promise((r2) => setTimeout(r2, 250));
+    expect(late).toBeInstanceOf(FetchError);
+    expect((late as FetchError).kind).toBe('budget-exhausted');
+    expect(stub.requestsMade).toBe(made);
+    expect(stub.calls).not.toContain(`${O}/late-request`);
+  });
+
+  it('M-4: a fetcher that never answers still gives a schema-valid report within the overall limit', async () => {
+    const never = { requestsMade: 0, fetch: () => new Promise<never>(() => {}) };
+    const t0 = Date.now();
+    const r = await runAudit(O, { fetcher: never, data: fakeData(), tls, now, timeouts: { overallMs: 60 } });
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(() => ReportSchema.parse(r)).not.toThrow();
+    expect(r.score.value).toBeNull();
+    expect(r.couldntTell.some((c) => /ran out of time/.test(c.reason))).toBe(true);
+  });
+
+  it('M-4: detection that hangs after a readable homepage ends at the overall limit, with every unfinished check couldn\'t-tell', async () => {
+    const inner = stubFetcher(wp({ plugins: [{ slug: 'akismet', ver: '5.3', stableTag: '5.3' }] }));
+    const fetcher = {
+      get requestsMade() { return inner.requestsMade; },
+      fetch: (url: string, o?: Parameters<typeof inner.fetch>[1]) => (url === `${O}/` ? inner.fetch(url, o) : new Promise<never>(() => {})),
+    };
+    const t0 = Date.now();
+    const r = await runAudit(O, { fetcher, data: fakeData(), tls, now, timeouts: { overallMs: 150 } });
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(() => ReportSchema.parse(r)).not.toThrow();
+    expect(r.couldntTell.find((c) => c.checkId === 'scan.time')).toBeDefined();
+    expect(renderText(r)).toContain('This scan was incomplete');
+  });
+
+  it('M-5: several findings without a subject get distinct ids', async () => {
+    const dup = mk('security.dup', async () => ({ findings: [{ severity: 'info', evidence: ['a'] }, { severity: 'info', evidence: ['b'] }, { severity: 'info', evidence: ['c'] }] }));
+    const r = await audit(O, stubFetcher(wp()), { checks: [dup] });
+    expect(r.findings.map((f) => f.id).sort()).toEqual(['security.dup', 'security.dup#2', 'security.dup#3']);
+  });
+
+  it('M-6: the final address in the report is capped at 300 characters', async () => {
+    const routes = wp();
+    routes[`${O}/`] = { ...routes[`${O}/`]!, finalUrl: `${O}/?${'a'.repeat(3000)}` };
+    const r = await audit(O, stubFetcher(routes), { checks: [okCheck] });
+    expect(r.target.finalUrl.length).toBeLessThanOrEqual(300);
   });
 });

@@ -306,3 +306,64 @@ describe('a report produced by runAudit', () => {
     expect(load(renderHtml(report))("h1").length).toBe(1);
   });
 });
+
+describe('final fix wave: score caveat (I-3) and hostile severity (M-1)', () => {
+  const outputs = (r: Report) => ({ text: renderText(r, { color: false, cta }), md: renderMarkdown(r, { cta }), html: load(renderHtml(r, { cta })).text() });
+  const ct = (n: number, id = 'speed.lcp') => Array.from({ length: n }, (_, i) => ({ checkId: `${id}${i}`, group: 'speed' as const, reason: 'no data' }));
+
+  it('a score with findings and unchecked items says the items are not counted, in every format', () => {
+    const r: Report = { ...sample, score: { value: 97, counts: { critical: 0, warning: 1, info: 0 } }, couldntTell: ct(3) };
+    for (const [k, o] of Object.entries(outputs(r))) {
+      expect(o, k).toContain('97/100');
+      expect(o, k).toContain('3 items could not be checked and are not counted in this score');
+      expect(o, k).not.toContain('incomplete');
+    }
+  });
+
+  it('uses singular wording for one item', () => {
+    const r: Report = { ...sample, couldntTell: ct(1) };
+    for (const [k, o] of Object.entries(outputs(r))) expect(o, k).toContain('1 item could not be checked and is not counted in this score');
+  });
+
+  it('says the scan was incomplete when the request budget ran out', () => {
+    const r: Report = { ...sample, couldntTell: [...ct(1), { checkId: 'scan.budget', group: 'general', reason: 'the request budget for this scan was used up, so some checks could not be completed' }] };
+    for (const [k, o] of Object.entries(outputs(r))) expect(o, k).toContain('This scan was incomplete: 2 items could not be checked and are not counted in this score');
+  });
+
+  it('adds no caveat when nothing was left unchecked, and none to a null score', () => {
+    const clean: Report = { ...sample, couldntTell: [] };
+    for (const [k, o] of Object.entries(outputs(clean))) expect(o, k).not.toContain('not counted in this score');
+    const unscored: Report = { ...sample, score: { value: null, counts: sample.score.counts }, couldntTell: ct(2) };
+    for (const [k, o] of Object.entries(outputs(unscored))) expect(o, k).not.toContain('not counted in this score');
+  });
+
+  it('renders "Not scored: <reason>" for a forced non-WordPress scan', () => {
+    const r: Report = { ...sample, wordpress: { detected: false, signals: [] }, score: { value: null, counts: sample.score.counts }, couldntTell: [{ checkId: 'detect.forced', group: 'general', reason: "doesn't look like WordPress; checks were forced" }] };
+    for (const [k, o] of Object.entries(outputs(r))) {
+      expect(o, k).toContain("Not scored: doesn't look like WordPress; checks were forced");
+      expect(o, k).not.toMatch(/\b\d+\/100/);
+    }
+  });
+
+  const hostile = 'info" onmouseover="alert(1)';
+  const hostileReport = (): Report => withFinding({ severity: hostile as unknown as Finding['severity'] });
+
+  it('an unknown severity never throws and never reaches a class attribute', () => {
+    const r = hostileReport();
+    expect(() => renderText(r)).not.toThrow();
+    expect(() => renderMarkdown(r)).not.toThrow();
+    const html = renderHtml(r);
+    expect(html).not.toContain('onmouseover');
+    const $ = load(html);
+    expect($('[onmouseover]').length).toBe(0);
+    expect($('article').first().attr('class')).toBe('info');
+    expect(renderText(r)).toContain('[INFO]');
+  });
+
+  it('a prototype-key severity also falls back to info', () => {
+    const r = withFinding({ severity: '__proto__' as unknown as Finding['severity'] });
+    expect(renderText(r)).toContain('[INFO]');
+    expect(load(renderHtml(r))('article').first().attr('class')).toBe('info');
+  });
+});
+

@@ -14,7 +14,7 @@ const OTHER_ESC = /\u001b[ -~]?/g;
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 // Soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul fillers, Mongolian/Khmer invisibles,
 // zero-width and bidi marks/overrides/isolates (U+200B-200F, 202A-202E, 2060-206F), BOM, tag characters.
-const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e0fff}]/gu;
+export const INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e0fff}]/gu;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 /** Strips ANSI/terminal escapes, control characters (except \n and \t), bidi overrides and zero-width characters. */

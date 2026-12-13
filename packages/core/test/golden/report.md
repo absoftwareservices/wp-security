@@ -9,6 +9,8 @@
 
 **58/100** (1 critical, 2 warning, 0 info)
 
+2 items could not be checked and are not counted in this score.
+
 - Made 23 requests to the site.
 
 ## Security (2)
