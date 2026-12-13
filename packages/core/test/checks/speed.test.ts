@@ -102,7 +102,9 @@ describe('speed thresholds (boundaries)', () => {
     ['images', 'uses-optimized-images 50 KB', makeSummary({ opportunities: [opp('uses-optimized-images', { savingsBytes: 50 * KB })] }), 'info'],
     ['images', 'image-delivery-insight 199 KB', makeSummary({ opportunities: [opp('image-delivery-insight', { savingsBytes: 199 * KB })] }), 'info'],
     ['images', 'image-delivery-insight 200 KB', makeSummary({ opportunities: [opp('image-delivery-insight', { savingsBytes: 200 * KB })] }), 'warning'],
-    ['images', 'matching ones add up', makeSummary({ opportunities: [opp('offscreen-images', { savingsBytes: 120 * KB }), opp('uses-optimized-images', { savingsBytes: 90 * KB })] }), 'warning'],
+    ['images', 'overlapping audits are not added (2 x 110 KB)', makeSummary({ opportunities: [opp('uses-optimized-images', { savingsBytes: 110 * KB }), opp('modern-image-formats', { savingsBytes: 110 * KB })] }), 'info'],
+    ['images', 'largest single audit decides (200 KB + 60 KB)', makeSummary({ opportunities: [opp('offscreen-images', { savingsBytes: 200 * KB }), opp('uses-responsive-images', { savingsBytes: 60 * KB })] }), 'warning'],
+    ['render-blocking', '2 x 250 ms is the same as one 250 ms', makeSummary({ opportunities: [opp('render-blocking-resources', { savingsMs: 250 }), opp('render-blocking-insight', { savingsMs: 250 })] }), 'info'],
     ['images', 'non-matching id ignored', makeSummary({ opportunities: [opp('unused-css-rules', { savingsBytes: 900 * KB })] }), 'none'],
     ['render-blocking', '199 ms', makeSummary({ opportunities: [opp('render-blocking-resources', { savingsMs: 199 })] }), 'none'],
     ['render-blocking', '200 ms', makeSummary({ opportunities: [opp('render-blocking-resources', { savingsMs: 200 })] }), 'info'],
@@ -248,7 +250,17 @@ describe('PageSpeed unavailable', () => {
 });
 
 describe('speed.caching-headers evidence', () => {
-  it('mentions a detected caching layer without calling it a fix', async () => {
+  it('lists each audit separately, says they overlap, and does not assert a cause', async () => {
+    const { ctx } = await ctxWith(makeSummary({ opportunities: [opp('uses-long-cache-ttl', { savingsBytes: 300 * KB }), opp('cache-insight', { savingsBytes: 250 * KB })] }));
+    const ev = (await byId('speed.caching-headers').run(ctx)).findings[0]!.evidence.join(' ');
+    expect(ev).toMatch(/largest single audit saves/);
+    expect(ev).toMatch(/overlap and should not be added together/);
+    expect(ev).toMatch(/uses-long-cache-ttl/);
+    expect(ev).toMatch(/cache-insight/);
+    expect(ev).not.toMatch(/does not cover/);
+  });
+
+  it('mentions a detected caching layer as a separate fact', async () => {
     const { ctx } = await ctxWith(makeSummary({ opportunities: [opp('uses-long-cache-ttl', { savingsBytes: MB })] }));
     const c2 = { ...ctx, snapshot: { ...ctx.snapshot, headers: { ...ctx.snapshot.headers, 'cf-cache-status': 'HIT' } } };
     const out = await byId('speed.caching-headers').run(c2);

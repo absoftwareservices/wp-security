@@ -2,8 +2,9 @@ import { cleanText, evidenceLine, fmtBytes, getPageSpeed, LAB_NOTE, MAX_BYTES, M
 import type { Check, CheckMeta } from '../types.js';
 
 /**
- * A check over Lighthouse opportunities: sums the savings of those whose id matches, in one unit,
- * and compares the total with the thresholds (at or above). One mobile lab run, shared through the memo.
+ * A check over Lighthouse opportunities whose id matches. Severity and the headline figure use the LARGEST SINGLE
+ * matching opportunity's savings (ruling R9: not a sum; related audits describe the same waste and overlap),
+ * compared with the thresholds (at or above). One mobile lab run, shared through the memo.
  */
 export function lighthouseOpportunityCheck(opts: {
   id: string;
@@ -21,23 +22,24 @@ export function lighthouseOpportunityCheck(opts: {
       const r = await getPageSpeed(ctx);
       if (!r.ok) return { findings: [], couldntTell: [r.reason] };
       const list = Array.isArray(r.summary.opportunities) ? r.summary.opportunities : [];
-      let total = 0;
+      let largest = 0;
       const hits: { title: string; amount: number }[] = [];
       for (const o of list) {
         if (!o || typeof o.id !== 'string' || !re.test(o.id)) continue;
         const amount = opts.unit === 'ms' ? validMetric(o.savingsMs, MAX_MS) : validMetric(o.savingsBytes, MAX_BYTES);
         if (!amount) continue;
-        total += amount;
+        if (amount > largest) largest = amount;
         hits.push({ title: cleanText(o.title ?? o.id, 60) || cleanText(o.id, 60), amount });
       }
       const severity =
-        opts.warningAt !== undefined && total >= opts.warningAt ? 'warning' : opts.infoAt !== undefined && total >= opts.infoAt ? 'info' : undefined;
+        opts.warningAt !== undefined && largest >= opts.warningAt ? 'warning' : opts.infoAt !== undefined && largest >= opts.infoAt ? 'info' : undefined;
       if (!severity) return { findings: [] };
       hits.sort((a, b) => b.amount - a.amount);
       const names = hits.slice(0, 3).map((h) => `${h.title} (${fmt(h.amount)})`).join('; ');
+      const more = hits.length > 3 ? `; ${hits.length - 3} more` : '';
       return {
         findings: [
-          { severity, evidence: [evidenceLine(`Google PageSpeed estimates up to ${fmt(total)} could be saved ${LAB_NOTE}: ${names}`)] },
+          { severity, evidence: [evidenceLine(`the largest single audit saves ${fmt(largest)} ${LAB_NOTE}; related audits overlap and should not be added together (${names}${more})`)] },
         ],
       };
     },

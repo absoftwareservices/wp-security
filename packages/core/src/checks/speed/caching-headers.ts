@@ -24,7 +24,7 @@ export const check: Check = {
     if (out.findings.length === 0) return out;
     const layers = detectCaching(ctx.snapshot.headers);
     if (layers.length === 0) return out;
-    const note = evidenceLine(`the homepage's response headers suggest a caching layer is in place (${layers.join(', ')}), but it does not cover these files`);
+    const note = evidenceLine(`the homepage's response headers suggest a caching layer is in place (${layers.join(', ')}); Google found files without long cache lifetimes`);
     return { ...out, findings: out.findings.map((f) => ({ ...f, evidence: [...f.evidence, note] })) };
   },
 };
