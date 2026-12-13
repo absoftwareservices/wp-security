@@ -24,10 +24,22 @@ export function isValidVersion(v: string | undefined): v is string {
 const ASSET_RE =
   /wp-includes\/(?:css\/dist\/block-library\/style\.min\.css|js\/wp-emoji-release\.min\.js|js\/wp-embed\.min\.js)\?(?:[^"'\s>]{0,200}?(?:&amp;|&|;))?ver=([^"'\s&>;]{1,64})/i;
 
-async function fetchText(fetcher: SafeFetcher, url: string): Promise<string | undefined> {
+/** A version-like number that is really a cache-busting timestamp. */
+const TIMESTAMP_LIKE = /^\d{6,}$/;
+/** WordPress core versions are small: 1-2 digit major, minor, optional patch. Asset ?ver= values must look like that. */
+const CORE_SHAPE = /^\d{1,2}\.\d{1,2}(\.\d{1,2})?$/;
+/** The real readme.html puts "<br /> Version N.N" right after the logo heading. */
+const README_HTML_RE = /<h1[^>]*id="logo"[^>]*>[\s\S]{0,300}?<br\s*\/?>\s*Version\s+(\d+\.\d+(?:\.\d+)?)/i;
+
+async function fetchText(
+  fetcher: SafeFetcher,
+  url: string,
+  accept: (contentType: string) => boolean = () => true,
+): Promise<string | undefined> {
   try {
     const res = await fetcher.fetch(url, { maxBytes: READ_BYTES });
     if (res.status !== 200) return undefined;
+    if (!accept(res.contentType.toLowerCase())) return undefined;
     return res.body.slice(0, READ_BYTES);
   } catch (e) {
     if (e instanceof FetchError) return undefined;
@@ -68,8 +80,8 @@ export async function detectCoreVersion(deps: {
   if (fm && isValidVersion(fm[1])) return hit(fm[1], 'feed', 'exact');
 
   tried.push('readme.html');
-  const readme = await fetchText(fetcher, siteUrl(target, 'readme.html').href);
-  const rm = readme ? /\bVersion[ \t]+(\S{1,64})/i.exec(readme) : null;
+  const readme = await fetchText(fetcher, siteUrl(target, 'readme.html').href, (ct) => ct.includes('html') || ct.includes('text'));
+  const rm = readme ? README_HTML_RE.exec(readme) : null;
   if (rm && isValidVersion(rm[1])) return hit(rm[1], 'readme', 'exact');
 
   tried.push('wp-links-opml.php');
@@ -79,7 +91,9 @@ export async function detectCoreVersion(deps: {
 
   tried.push('asset versions');
   const am = ASSET_RE.exec(snapshot.html);
-  if (am && isValidVersion(am[1])) return hit(am[1], 'asset', 'inferred');
+  if (am && isValidVersion(am[1]) && !TIMESTAMP_LIKE.test(am[1]) && CORE_SHAPE.test(am[1])) {
+    return hit(am[1], 'asset', 'inferred');
+  }
 
   return { tried };
 }

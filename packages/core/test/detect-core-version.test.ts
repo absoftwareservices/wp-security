@@ -6,6 +6,11 @@ import { normalizeTarget } from '../src/target.js';
 import { stubFetcher } from './helpers/stub-fetcher.js';
 
 const O = 'https://example.com';
+const REAL_README = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width" /><title>WordPress &rsaquo; ReadMe</title></head>
+<body><h1 id="logo">
+\t<a href="https://wordpress.org/"><img alt="WordPress" src="wp-admin/images/wordpress-logo.png" /></a>
+\t<br /> Version 6.2.1
+</h1><p style="text-align: center">Semantic Personal Publishing Platform</p><h2>First Things First</h2></body></html>`;
 const page = (head: string) => ({ headers: { 'content-type': 'text/html' }, body: `<html><head>${head}</head></html>` });
 
 async function run(head: string, routes: Record<string, object> = {}) {
@@ -33,7 +38,7 @@ describe('detectCoreVersion', () => {
   });
 
   it('falls back to readme.html when the feed is 404', async () => {
-    const { result } = await run('', { [`${O}/readme.html`]: { body: '<h1>WordPress</h1><br>Version 6.2' } });
+    const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'text/html' }, body: REAL_README.replace('6.2.1', '6.2') } });
     expect(result).toMatchObject({ version: '6.2', source: 'readme', confidence: 'exact' });
   });
 
@@ -68,5 +73,27 @@ describe('detectCoreVersion', () => {
     await detectCoreVersion({ snapshot, fetcher: f, target, memo });
     await detectCoreVersion({ snapshot, fetcher: f, target, memo });
     expect(f.calls.filter((c) => c.endsWith('/feed/'))).toHaveLength(1);
+  });
+
+  it('reads an exact version from a realistic readme.html', async () => {
+    const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'text/html' }, body: REAL_README } });
+    expect(result).toMatchObject({ version: '6.2.1', source: 'readme', confidence: 'exact' });
+  });
+
+  it('ignores a soft-404 HTML page that mentions "Version 3"', async () => {
+    const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'text/html' }, body: '<h1>Our product</h1> Version 3 released' } });
+    expect(result.version).toBeUndefined();
+  });
+
+  it('ignores a readme.html served as JSON', async () => {
+    const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'application/json' }, body: REAL_README } });
+    expect(result.version).toBeUndefined();
+  });
+
+  it('rejects timestamp cache-busters and non-core shapes from the asset fallback', async () => {
+    for (const v of ['1731234567', '2024', '1.2.3.4', '123.4', '6']) {
+      const { result } = await run(`<script src="${O}/wp-includes/js/wp-embed.min.js?ver=${v}"></script>`);
+      expect(result.version, v).toBeUndefined();
+    }
   });
 });

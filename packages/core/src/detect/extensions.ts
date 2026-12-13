@@ -48,27 +48,56 @@ function candidates($: SiteSnapshot['$']): string[] {
   return out;
 }
 
+/** Placeholder entries (slug starts with "(") stand for extensions we saw but will not request. Never fetched. */
+function isPlaceholder(ext: DetectedExtension): boolean {
+  return ext.slug.startsWith('(');
+}
+
+/**
+ * Whether the match sits in its own URL's path, not inside another URL's query string or fragment
+ * (e.g. /share?u=https://o.com/wp-content/plugins/x/...). Looks back to the start of the URL token.
+ */
+function inOwnPath(text: string, index: number): boolean {
+  let start = index;
+  while (start > 0 && !/[\s"'(,]/.test(text[start - 1]!)) start--;
+  const prefix = text.slice(start, index);
+  return !prefix.includes('?') && !prefix.includes('#');
+}
+
 export function findExtensions(snapshot: SiteSnapshot, coreVersion?: string): DetectedExtension[] {
   type Acc = { type: 'plugin' | 'theme'; slug: string; counts: Map<string, number>; urls: string[] };
   const found = new Map<string, Acc>();
+  const unsafe = { plugin: new Set<string>(), theme: new Set<string>() };
+  const overflow = { plugin: new Set<string>(), theme: new Set<string>() };
   for (const text of candidates(snapshot.$)) {
     for (const m of text.matchAll(PATH_RE)) {
+      if (!inOwnPath(text, m.index)) continue;
       const type = m[1] === 'plugins' ? 'plugin' : 'theme';
-      const slug = m[2]!;
-      if (slug.length > MAX_SLUG_LENGTH || !SLUG_RE.test(slug)) continue;
+      const raw = m[2]!;
+      if (raw.length > MAX_SLUG_LENGTH || !SLUG_RE.test(raw)) {
+        if (unsafe[type].size < MAX_EXTENSIONS) unsafe[type].add(raw.slice(0, MAX_SLUG_LENGTH));
+        continue;
+      }
+      // Folder names are matched case-insensitively: one entry, lowercase.
+      const slug = raw.toLowerCase();
       const key = `${type}:${slug}`;
       let acc = found.get(key);
       if (!acc) {
-        if (found.size >= MAX_EXTENSIONS) continue;
+        if (found.size >= MAX_EXTENSIONS) {
+          overflow[type].add(key);
+          continue;
+        }
         acc = { type, slug, counts: new Map(), urls: [] };
         found.set(key, acc);
       }
       const ver = extractVersion(m[3]);
+      // Core is passed when known. When it is not, a plugin's ?ver= may really be the core's (WordPress stamps assets
+      // enqueued without a version with the core version), so it stays 'inferred' (low confidence); Task 10 treats it so.
       if (ver !== undefined && ver !== coreVersion) acc.counts.set(ver, (acc.counts.get(ver) ?? 0) + 1);
       if (acc.urls.length < MAX_ASSET_URLS) acc.urls.push(m[0].slice(0, MAX_URL_LENGTH));
     }
   }
-  return [...found.values()].map((acc) => {
+  const list: DetectedExtension[] = [...found.values()].map((acc) => {
     let best: string | undefined;
     let bestN = 0;
     for (const [v, n] of acc.counts) {
@@ -85,12 +114,39 @@ export function findExtensions(snapshot: SiteSnapshot, coreVersion?: string): De
     }
     return ext;
   });
+  for (const type of ['plugin', 'theme'] as const) {
+    const n = unsafe[type].size;
+    if (n > 0) {
+      list.push({
+        type, slug: '(unsafe name)', assetUrls: [],
+        unresolvedReason: n === 1 ? `${type} folder name not safe to request` : `${n} ${type} folders with unsafe names`,
+      });
+    }
+  }
+  for (const type of ['plugin', 'theme'] as const) {
+    const n = overflow[type].size;
+    if (n > 0) {
+      list.push({
+        type, slug: `(more ${type}s)`, assetUrls: [],
+        unresolvedReason: `${n} more ${type}s not checked (limit ${MAX_EXTENSIONS})`,
+      });
+    }
+  }
+  return list;
 }
+
+const BUDGET_REASON = 'request budget used up before the version could be read';
+const HTML_START = /^\s*(?:<!doctype|<html|<\?xml|<head|<body)/i;
 
 async function readHead(fetcher: SafeFetcher, url: string, bytes: number): Promise<{ text?: string; exhausted?: boolean }> {
   try {
     const res = await fetcher.fetch(url, { maxBytes: bytes });
-    return res.status === 200 ? { text: res.body.slice(0, bytes) } : {};
+    if (res.status !== 200) return {};
+    const ct = res.contentType.toLowerCase();
+    const text = res.body.slice(0, bytes);
+    // A soft-404 or catch-all page answering 200 with HTML is not a readme or style sheet.
+    if (ct.includes('html') || HTML_START.test(text)) return {};
+    return { text };
   } catch (e) {
     if (e instanceof FetchError) return e.kind === 'budget-exhausted' ? { exhausted: true } : {};
     throw e;
@@ -113,6 +169,7 @@ export async function resolveExtensionVersions(
   for (const ext of exts) {
     const next: DetectedExtension = { ...ext, assetUrls: [...ext.assetUrls] };
     out.push(next);
+    if (isPlaceholder(ext)) continue; // never requested; keeps its reason
     const isPlugin = ext.type === 'plugin';
     const max = isPlugin ? limits.maxPlugins : limits.maxThemes;
     const label = isPlugin ? 'readme.txt' : 'style.css';
@@ -121,23 +178,30 @@ export async function resolveExtensionVersions(
       continue;
     }
     if (exhausted) {
-      next.unresolvedReason = 'request budget used up before the version could be read';
+      next.unresolvedReason = BUDGET_REASON;
       continue;
     }
     used[ext.type]++;
     const path = isPlugin ? `wp-content/plugins/${ext.slug}/readme.txt` : `wp-content/themes/${ext.slug}/style.css`;
     const res = await readHead(fetcher, siteUrl(target, path).href, isPlugin ? README_BYTES : STYLE_BYTES);
     if (res.exhausted) exhausted = true;
-    const m = res.text
-      ? (isPlugin ? /^[ \t]*Stable tag:[ \t]*(\S+)/im : /^[ \t]*Version:[ \t]*(\S+)/im).exec(res.text)
-      : null;
+    let m: RegExpExecArray | null = null;
+    if (res.text) {
+      if (isPlugin) {
+        m = /^[ \t]*Stable tag:[ \t]*(\S+)/im.exec(res.text);
+      } else {
+        // Only a real theme header comment counts: /* Theme Name: ... Version: ... */
+        const header = /\/\*([\s\S]*?)\*\//.exec(res.text)?.[1];
+        if (header !== undefined && /^[ \t*]*Theme Name:/im.test(header)) m = /^[ \t*]*Version:[ \t]*(\S+)/im.exec(header);
+      }
+    }
     if (m && isValidVersion(m[1])) {
       next.version = m[1];
       next.versionSource = isPlugin ? 'readme' : 'style';
       next.confidence = 'exact';
       delete next.unresolvedReason;
     } else if (next.version === undefined) {
-      next.unresolvedReason = m ? `${label} has no usable version` : `${label} not readable`;
+      next.unresolvedReason = res.exhausted ? BUDGET_REASON : m ? `${label} has no usable version` : `${label} not readable`;
     }
   }
   return out;

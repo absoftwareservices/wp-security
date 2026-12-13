@@ -85,7 +85,7 @@ export function wpSiteRoutes(origin: string, options: WpFixtureOptions = {}): Re
     [`${o}/readme.html`]: {
       status: 200,
       headers: { 'content-type': HTML },
-      body: `<html><body><h1>WordPress</h1><br>Version ${coreVersion}</body></html>`,
+      body: `<!DOCTYPE html><html><body><h1 id="logo"><a href="https://wordpress.org/"><img alt="WordPress" src="wp-admin/images/wordpress-logo.png" /></a>\n<br /> Version ${coreVersion}\n</h1></body></html>`,
     },
     [`${o}/wp-links-opml.php`]: { status: 200, headers: { 'content-type': 'text/xml' }, body: `<opml version="1.0"><head><title>Links</title></head></opml>` },
     [`${o}/wp-content/themes/${theme.slug}/style.css`]: {
