@@ -2,6 +2,7 @@
   "name": "wp-audit-monorepo",
   "private": true,
   "version": "0.0.0",
+  "packageManager": "pnpm@12.29.0",
   "license": "MIT",
   "engines": { "node": ">=22" },
   "scripts": {
