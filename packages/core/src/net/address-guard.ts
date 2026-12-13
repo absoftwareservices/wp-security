@@ -35,6 +35,8 @@ const IPV6_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['ff00::', 8],
   // Beyond the plan's list: forms that embed an IPv4 address and could reach a
   // private one through a translator or tunnel. Blocked wholesale.
+  ['::ffff:0:0:0', 96], // IPv4-translated (SIIT, RFC 2765 prefix ::ffff:0:0:0/96), e.g. ::ffff:0:7f00:1
+  ['fec0::', 10], // deprecated site-local
   ['::', 96], // deprecated IPv4-compatible (::a.b.c.d)
   ['2002::', 16], // 6to4
 ];
@@ -95,6 +97,15 @@ function defaultResolve(host: string): Promise<string[]> {
 /**
  * dns.lookup-compatible function for undici's `connect.lookup`. Rejects when ANY
  * resolved address is forbidden, so a mixed answer cannot be used for rebinding.
+ *
+ * NOT SUFFICIENT ON ITS OWN: Node's net layer never calls `lookup` when the host
+ * is an IP literal, so this protects hostnames only. The fetcher must re-run
+ * every redirect hop's Location through `normalizeTarget` / `isForbiddenHostName`
+ * before connecting.
+ *
+ * The caller's callback runs on process.nextTick, outside the promise chain, so a
+ * throwing callback is neither swallowed, nor turned into a second callback, nor
+ * an unhandled rejection.
  */
 export function createGuardedLookup(resolve: (host: string) => Promise<string[]> = defaultResolve): LookupFn {
   const guarded = (hostname: string, optionsOrCb: unknown, maybeCb?: unknown): void => {
@@ -123,13 +134,21 @@ export function createGuardedLookup(resolve: (host: string) => Promise<string[]>
         throw err;
       }
       return usable;
-    })().then(
-      (usable) => {
-        if (options.all) cb(null, usable);
-        else cb(null, usable[0]!.address, usable[0]!.family);
-      },
-      (err: unknown) => cb(err as NodeJS.ErrnoException),
-    );
+    })()
+      .then(
+        (usable) =>
+          function deliverLookupResult() {
+            if (options.all) cb(null, usable);
+            else cb(null, usable[0]!.address, usable[0]!.family);
+          },
+        (err: unknown) =>
+          function deliverLookupResult() {
+            cb(err as NodeJS.ErrnoException);
+          },
+      )
+      .then((deliver) => {
+        process.nextTick(deliver);
+      });
   };
   return guarded as unknown as LookupFn;
 }

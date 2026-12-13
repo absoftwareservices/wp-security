@@ -13,7 +13,7 @@ const FORBIDDEN = [
   // extra edge cases
   '::ffff:7f00:1', '::ffff:a9fe:a9fe', '0:0:0:0:0:ffff:7f00:1', '::7f00:1', '::127.0.0.1',
   '2002:7f00:1::1', '2002:a9fe:a9fe::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', 'fe80::1%eth0',
-  '[::1]', '192.0.0.8', '240.0.0.1', '64:ff9b:1::1', '100::1',
+  '::ffff:0:7f00:1', '::ffff:0:a9fe:a9fe', 'fec0::1', '[::1]', '192.0.0.8', '240.0.0.1', '64:ff9b:1::1', '100::1',
 ];
 const ALLOWED = [
   '8.8.8.8', '1.1.1.1', '93.184.216.34', '172.32.0.1', '100.63.255.255', '2606:4700:4700::1111',
@@ -31,6 +31,13 @@ describe('isForbiddenAddress', () => {
     expect(isForbiddenAddress(a)).toBe(false),
   );
   it.each(MALFORMED)('fails closed on non-IP %j', (a) => expect(isForbiddenAddress(a)).toBe(true));
+});
+
+describe('public IPv6 still passes', () => {
+  it('allows 2606:4700:4700::1111 and 2a00:1450:4001::1', () => {
+    expect(isForbiddenAddress('2606:4700:4700::1111')).toBe(false);
+    expect(isForbiddenAddress('2a00:1450:4001::1')).toBe(false);
+  });
 });
 
 describe('isForbiddenHostName', () => {
@@ -113,5 +120,43 @@ describe('createGuardedLookup', () => {
     expect((await call(l, '127.0.0.1', {})).err).toBeInstanceOf(ForbiddenAddressError);
     expect((await call(l, 'localhost', {})).err).toBeInstanceOf(ForbiddenAddressError);
     expect(called).toBe(false);
+  });
+  it('rejects an SIIT-translated loopback from the resolver', async () => {
+    const l = createGuardedLookup(async () => ['::ffff:0:7f00:1']);
+    expect((await call(l, 'x.example', { all: true })).err).toBeInstanceOf(ForbiddenAddressError);
+  });
+  it('does not double-call or reject when the callback throws', async () => {
+    const queued: Array<() => void> = [];
+    const realNextTick = process.nextTick.bind(process);
+    const spy = vi.spyOn(process, 'nextTick').mockImplementation(((fn: () => void, ...args: unknown[]) => {
+      if (fn.name === 'deliverLookupResult') queued.push(fn);
+      else realNextTick(fn, ...args);
+    }) as never);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (r: unknown) => unhandled.push(r);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let calls = 0;
+      const l = createGuardedLookup(async () => ['93.184.216.34']);
+      (l as unknown as (h: string, o: object, cb: () => void) => void)('example.com', {}, () => {
+        calls++;
+        throw new Error('callback boom');
+      });
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+      const thrown: string[] = [];
+      for (const fn of [...queued]) {
+        try {
+          fn();
+        } catch (e) {
+          thrown.push((e as Error).message);
+        }
+      }
+      expect(thrown).toEqual(['callback boom']);
+      expect(calls).toBe(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

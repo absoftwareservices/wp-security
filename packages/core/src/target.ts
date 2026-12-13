@@ -3,6 +3,7 @@ import { isForbiddenHostName } from './net/address-guard.js';
 export interface Target {
   /** Always ends with '/', no query, no fragment. */
   url: URL;
+  /** Hostname as in `url.hostname`: punycode for IDN; IPv6 literals KEEP their brackets, e.g. `[2606:4700:4700::1111]`. */
   host: string;
 }
 
@@ -27,6 +28,12 @@ const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 // eslint-disable-next-line no-control-regex
 const BAD_CHARS = /[\s\u0000-\u001f\u007f]/;
 
+/**
+ * Parse and vet the user's input. The same vetting must be re-applied by the
+ * fetcher to every redirect hop's Location (via normalizeTarget /
+ * isForbiddenHostName): the guarded DNS lookup alone is not sufficient, because
+ * Node never calls `lookup` for IP-literal hosts.
+ */
 export function normalizeTarget(input: string): Target {
   const trimmed = typeof input === 'string' ? input.trim() : '';
   if (trimmed === '') throw new TargetError('empty', 'Enter the address of the site to audit.');
@@ -59,7 +66,11 @@ export function normalizeTarget(input: string): Target {
   return { url, host: url.hostname };
 }
 
-/** Resolve a path relative to the audited URL (so a /blog/ install probes /blog/wp-json/...). Never leaves the audited origin. */
+/**
+ * Resolve a path relative to the audited URL (so a /blog/ install probes /blog/wp-json/...). Never leaves the audited origin.
+ * Leading slashes are stripped, so this cannot address the origin root: build
+ * root files such as robots.txt with `new URL('/robots.txt', target.url)`.
+ */
 export function siteUrl(target: Target, path: string): URL {
   const relative = path.replace(/^[/\\]+/, '');
   const out = new URL(relative, target.url);
