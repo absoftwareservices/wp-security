@@ -2,6 +2,7 @@ import type { DetectedExtension } from '../detect/extensions.js';
 import type { DirectoryEntry } from '../data/wporg.js';
 import { mapLimit } from '../util/map-limit.js';
 import type { CheckContext } from './types.js';
+import { FetchError, type FetchResult } from '../net/safe-fetcher.js';
 
 /** Text that came from the scanned site or a feed is data: control characters become spaces and the length is capped. */
 export function cleanText(s: unknown, max = 100): string {
@@ -73,4 +74,38 @@ export function lookupFailureNote(lookups: PluginLookup[]): string | undefined {
   if (failed.length === 0) return undefined;
   const reasons = [...new Set(failed.map((r) => cleanText(r, 60)))].slice(0, 3);
   return evidenceLine(`wordpress.org could not be reached for ${noun(failed.length, 'plugin')} (${reasons.join('; ')})`);
+}
+
+export type ProbeOutcome =
+  | { kind: 'answer'; res: FetchResult }
+  | { kind: 'unknown'; why: 'budget' | 'error' | 'rate-limited' | 'server-error' | 'left-site' };
+
+/**
+ * One request to a path on the audited site, classified for exposure probes. Anything that is not a real answer
+ * from the audited origin (fetch error, 429, 5xx, request budget used up, redirect to another host) is 'unknown',
+ * which callers report as "couldn't tell", never as "not exposed". Callers must not keep or print `res.body`.
+ */
+export async function probeUrl(ctx: CheckContext, url: string, maxBytes: number): Promise<ProbeOutcome> {
+  let res: FetchResult;
+  try {
+    res = await ctx.fetcher.fetch(url, { maxBytes });
+  } catch (e) {
+    return { kind: 'unknown', why: e instanceof FetchError && e.kind === 'budget-exhausted' ? 'budget' : 'error' };
+  }
+  try {
+    if (new URL(res.finalUrl).origin !== ctx.target.url.origin) return { kind: 'unknown', why: 'left-site' };
+  } catch {
+    return { kind: 'unknown', why: 'error' };
+  }
+  if (res.status === 429) return { kind: 'unknown', why: 'rate-limited' };
+  if (res.status >= 500) return { kind: 'unknown', why: 'server-error' };
+  return { kind: 'answer', res };
+}
+
+/** Reason text when the homepage snapshot shows the site could not be read, so probes would prove nothing. */
+export function snapshotBlockNote(ctx: CheckContext): string | undefined {
+  const s = ctx.snapshot;
+  if (s.blocked) return evidenceLine(`the site did not answer normally (${cleanText(s.blocked, 120)}), so nothing could be checked`);
+  if (s.unreachable) return evidenceLine(`the homepage could not be read (${cleanText(s.unreachable, 120)}), so nothing could be checked`);
+  return undefined;
 }
