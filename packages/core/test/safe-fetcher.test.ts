@@ -1,8 +1,12 @@
-import { gzipSync } from 'node:zlib';
+import { createServer as createHttpServer, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { USER_AGENT } from '../src/constants.js';
 import { createFetcher, FetchError } from '../src/net/safe-fetcher.js';
 import { startFakeSite, type FakeRoute, type FakeSite } from './helpers/fake-site.js';
+import { TEST_CERT, TEST_KEY } from './helpers/test-cert.js';
 import { stubFetcher } from './helpers/stub-fetcher.js';
 
 let site: FakeSite | undefined;
@@ -36,7 +40,7 @@ describe('safe fetcher', () => {
 
   it('returns status, lower-cased headers and body; sends only UA, Accept, Accept-Encoding', async () => {
     const s = await start({ '/': { headers: { 'X-Thing': 'Yes', 'Content-Type': 'text/html' }, body: 'hello' } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     const r = await f.fetch(`${s.url}/`);
     expect(r.status).toBe(200);
     expect(r.headers['x-thing']).toBe('Yes');
@@ -56,7 +60,7 @@ describe('safe fetcher', () => {
       '/b': { status: 301, headers: { location: '/c' } },
       '/c': { body: 'end' },
     });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s2.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s2.hostPort] });
     const r = await f.fetch(`${s2.url}/a`);
     expect(r.status).toBe(200);
     expect(r.body).toBe('end');
@@ -78,9 +82,9 @@ describe('safe fetcher', () => {
       '/5': { status: 302, headers: { location: '/6' } },
       '/6': { body: 'x' },
     });
-    const f = createFetcher({ delayMs: 0, maxRedirects: 4, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, maxRedirects: 4, unsafeTestAllowlist: [s.hostPort] });
     expect(await kind(f.fetch(`${s.url}/1`))).toBe('too-many-redirects');
-    const g = createFetcher({ delayMs: 0, maxRedirects: 5, localAllowlist: [s.hostPort] });
+    const g = createFetcher({ delayMs: 0, maxRedirects: 5, unsafeTestAllowlist: [s.hostPort] });
     expect((await g.fetch(`${s.url}/1`)).body).toBe('x');
   });
 
@@ -101,7 +105,7 @@ describe('safe fetcher', () => {
     for (const [name, location, expected] of cases) {
       it(`refuses a redirect to ${name}`, async () => {
         const s = await start({ '/r': { status: 302, headers: { location } } });
-        const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+        const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
         expect(await kind(f.fetch(`${s.url}/r`))).toBe(expected);
         expect(s.requests).toHaveLength(1);
         expect(f.requestsMade).toBe(1);
@@ -113,7 +117,7 @@ describe('safe fetcher', () => {
       const resolved: string[] = [];
       const f = createFetcher({
         delayMs: 0,
-        localAllowlist: [s.hostPort],
+        unsafeTestAllowlist: [s.hostPort],
         resolve: async (h) => {
           resolved.push(h);
           return ['10.1.2.3'];
@@ -150,7 +154,7 @@ describe('safe fetcher', () => {
 
   it('caps the body at maxBytes', async () => {
     const s = await start({ '/big': { body: Buffer.alloc(3_000_000, 97) } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     const r = await f.fetch(`${s.url}/big`, { maxBytes: 1000 });
     expect(r.truncated).toBe(true);
     expect(r.body.length).toBeLessThanOrEqual(1000);
@@ -159,7 +163,7 @@ describe('safe fetcher', () => {
 
   it('applies the default 1 MB cap', async () => {
     const s = await start({ '/big': { body: Buffer.alloc(3_000_000, 97) } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     const r = await f.fetch(`${s.url}/big`);
     expect(r.truncated).toBe(true);
     expect(r.body.length).toBeLessThanOrEqual(1_000_000);
@@ -169,7 +173,7 @@ describe('safe fetcher', () => {
     const gz = gzipSync(Buffer.alloc(3_000_000, 97));
     expect(gz.length).toBeLessThan(10_000);
     const s = await start({ '/bomb': { headers: { 'content-encoding': 'gzip' }, body: gz } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     const r = await f.fetch(`${s.url}/bomb`, { maxBytes: 1000 });
     expect(r.truncated).toBe(true);
     expect(r.body.length).toBeLessThanOrEqual(1000);
@@ -180,13 +184,13 @@ describe('safe fetcher', () => {
 
   it('decodes a small gzip body', async () => {
     const s = await start({ '/g': { headers: { 'content-encoding': 'gzip' }, body: gzipSync('hello gzip') } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     expect((await f.fetch(`${s.url}/g`)).body).toBe('hello gzip');
   });
 
   it('times out slow responses', async () => {
     const s = await start({ '/slow': { delayMs: 400, body: 'late' } });
-    const f = createFetcher({ delayMs: 0, timeoutMs: 100, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, timeoutMs: 100, unsafeTestAllowlist: [s.hostPort] });
     expect(await kind(f.fetch(`${s.url}/slow`))).toBe('timeout');
   });
 
@@ -195,19 +199,19 @@ describe('safe fetcher', () => {
     const hostPort = s.hostPort;
     await s.close();
     site = undefined;
-    const f = createFetcher({ delayMs: 0, localAllowlist: [hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [hostPort] });
     expect(await kind(f.fetch(`http://${hostPort}/`))).toBe('connection');
   });
 
   it('enforces the request budget; redirect hops count', async () => {
     const s = await start({ '/': { body: 'x' }, '/r': { status: 302, headers: { location: '/' } } });
-    const f = createFetcher({ delayMs: 0, maxRequests: 2, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, maxRequests: 2, unsafeTestAllowlist: [s.hostPort] });
     await f.fetch(`${s.url}/`);
     await f.fetch(`${s.url}/`);
     expect(await kind(f.fetch(`${s.url}/`))).toBe('budget-exhausted');
     expect(f.requestsMade).toBe(2);
 
-    const g = createFetcher({ delayMs: 0, maxRequests: 2, localAllowlist: [s.hostPort] });
+    const g = createFetcher({ delayMs: 0, maxRequests: 2, unsafeTestAllowlist: [s.hostPort] });
     await g.fetch(`${s.url}/`);
     // the redirect uses the last request; following it would be a third
     expect(await kind(g.fetch(`${s.url}/r`))).toBe('budget-exhausted');
@@ -216,7 +220,7 @@ describe('safe fetcher', () => {
 
   it('waits delayMs between request starts', async () => {
     const s = await start({ '/': { body: 'x' } });
-    const f = createFetcher({ delayMs: 80, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 80, unsafeTestAllowlist: [s.hostPort] });
     await Promise.all([f.fetch(`${s.url}/`), f.fetch(`${s.url}/`), f.fetch(`${s.url}/`)]);
     const t = s.requests.map((r) => r.at);
     expect(t[1]! - t[0]!).toBeGreaterThanOrEqual(70);
@@ -225,11 +229,127 @@ describe('safe fetcher', () => {
 
   it('supports HEAD', async () => {
     const s = await start({ '/': { headers: { 'x-a': 'b' }, body: 'body' } });
-    const f = createFetcher({ delayMs: 0, localAllowlist: [s.hostPort] });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
     const r = await f.fetch(`${s.url}/`, { method: 'HEAD' });
     expect(s.requests[0]!.method).toBe('HEAD');
     expect(r.body).toBe('');
     expect(r.headers['x-a']).toBe('b');
+  });
+});
+
+describe('safe fetcher: hardening', () => {
+  const servers: Server[] = [];
+  afterEach(async () => {
+    for (const sv of servers.splice(0)) {
+      sv.closeAllConnections();
+      await new Promise<void>((r) => sv.close(() => r()));
+    }
+  });
+  async function listen(sv: Server): Promise<string> {
+    servers.push(sv);
+    await new Promise<void>((r) => sv.listen(0, '127.0.0.1', r));
+    return `127.0.0.1:${(sv.address() as AddressInfo).port}`;
+  }
+
+  it('cuts off a flood of zero-output gzip members at the raw cap', async () => {
+    const member = gzipSync(Buffer.alloc(0));
+    let written = 0;
+    const sv = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-encoding': 'gzip' });
+      const pump = (): void => {
+        while (!res.destroyed) {
+          written += member.length;
+          if (!res.write(member)) {
+            res.once('drain', pump);
+            return;
+          }
+        }
+      };
+      pump();
+    });
+    const hp = await listen(sv);
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [hp] });
+    const r = await f.fetch(`http://${hp}/`, { maxBytes: 1000 });
+    expect(r.truncated).toBe(true);
+    expect(r.body).toBe('');
+    // raw cap is 2000 bytes; socket buffers allow some slack but nothing close to a flood
+    expect(written).toBeLessThan(5_000_000);
+  });
+
+  it('decodes small deflate and brotli bodies', async () => {
+    const s = await start({
+      '/d': { headers: { 'content-encoding': 'deflate' }, body: deflateSync('hello deflate') },
+      '/b': { headers: { 'content-encoding': 'br' }, body: brotliCompressSync('hello brotli') },
+    });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
+    expect((await f.fetch(`${s.url}/d`)).body).toBe('hello deflate');
+    expect((await f.fetch(`${s.url}/b`)).body).toBe('hello brotli');
+  });
+
+  it('does not count queue time toward the timeout', async () => {
+    const s = await start({ '/': { body: 'ok' } });
+    const f = createFetcher({ delayMs: 50, timeoutMs: 300, unsafeTestAllowlist: [s.hostPort] });
+    // 12 calls x 50 ms of queueing is 600 ms, longer than the 300 ms timeout
+    const rs = await Promise.all(Array.from({ length: 12 }, () => f.fetch(`${s.url}/`)));
+    expect(rs.every((r) => r.status === 200)).toBe(true);
+  });
+
+  it('still times out a genuinely slow server under load', async () => {
+    const s = await start({ '/slow': { delayMs: 500, body: 'late' } });
+    const f = createFetcher({ delayMs: 10, timeoutMs: 100, unsafeTestAllowlist: [s.hostPort] });
+    const results = await Promise.all([1, 2, 3].map(() => kind(f.fetch(`${s.url}/slow`))));
+    expect(results).toEqual(['timeout', 'timeout', 'timeout']);
+  });
+
+  it('aborts a body that stalls after the headers', async () => {
+    const sv = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-length': '1000' });
+      res.write('partial');
+    });
+    const hp = await listen(sv);
+    const f = createFetcher({ delayMs: 0, timeoutMs: 150, unsafeTestAllowlist: [hp] });
+    const t = Date.now();
+    expect(await kind(f.fetch(`http://${hp}/`))).toBe('timeout');
+    expect(Date.now() - t).toBeLessThan(1500);
+  });
+
+  it('returns a 3xx without Location as is', async () => {
+    const s = await start({ '/x': { status: 302, body: 'moved?' } });
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
+    const r = await f.fetch(`${s.url}/x`);
+    expect(r.status).toBe(302);
+    expect(r.redirects).toEqual([]);
+    expect(r.body).toBe('moved?');
+  });
+
+  it('follows an https to http redirect and reports it via finalUrl and redirects', async () => {
+    // The downgrade is followed on purpose: security.https-redirect reads finalUrl to report it.
+    const s = await start({ '/plain': { body: 'plain' } });
+    let target = '';
+    const sv = createHttpsServer({ key: TEST_KEY, cert: TEST_CERT }, (_req, res) => {
+      res.writeHead(302, { location: `${s.url}/plain` });
+      res.end();
+    });
+    const hp = await listen(sv as unknown as Server);
+    target = `https://${hp}/`;
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [hp, s.hostPort] });
+    const r = await f.fetch(target);
+    expect(r.finalUrl).toBe(`${s.url}/plain`);
+    expect(r.redirects).toEqual([`${s.url}/plain`]);
+    expect(r.body).toBe('plain');
+  });
+
+  it('matches the allowlist on host and port exactly', async () => {
+    const s = await start({ '/': { body: 'x' } });
+    const port = s.hostPort.split(':')[1];
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [`127.0.0.1:${Number(port) + 1}`] });
+    expect(await kind(f.fetch(`${s.url}/`))).toBe('forbidden-address');
+    expect(s.requests).toHaveLength(0);
+  });
+
+  it('keeps the DNS guard on for an allowlisted name on other ports', async () => {
+    const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: ['foo.example:8080'], resolve: async () => ['10.0.0.9'] });
+    expect(await kind(f.fetch('http://foo.example/'))).toBe('forbidden-address');
   });
 });
 

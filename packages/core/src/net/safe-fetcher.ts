@@ -1,4 +1,3 @@
-import { lookup as dnsLookup } from 'node:dns';
 import { isIP } from 'node:net';
 import { createBrotliDecompress, createGunzip, createInflate, constants as zc } from 'node:zlib';
 import { Agent } from 'undici';
@@ -12,8 +11,11 @@ export interface FetcherConfig {
   maxBytes?: number; // 1_000_000
   maxRedirects?: number; // 4
   delayMs?: number; // 100
-  /** 'host:port' entries exempt from the address and port checks. Tests only. */
-  localAllowlist?: string[];
+  /**
+   * 'host:port' entries (exact match on both) exempt from the address, port and DNS-guard checks.
+   * TESTS ONLY. Server code must never populate this from request input or configuration a user can influence.
+   */
+  unsafeTestAllowlist?: string[];
   /** Replaces the DNS resolver behind the guarded lookup. Tests only. */
   resolve?: (host: string) => Promise<string[]>;
 }
@@ -48,6 +50,10 @@ export type FetchFailureKind =
   | 'too-many-redirects'
   | 'budget-exhausted';
 
+/**
+ * `cause` (for example a ForbiddenAddressError carrying the resolved address) is for logs and tests only.
+ * It must not be shown to public users: it can reveal internal addresses.
+ */
 export class FetchError extends Error {
   readonly kind: FetchFailureKind;
   constructor(kind: FetchFailureKind, message: string, options?: { cause?: unknown }) {
@@ -61,6 +67,13 @@ export interface SafeFetcher {
   fetch(url: string, opts?: FetchOptions): Promise<FetchResult>;
   readonly requestsMade: number;
 }
+
+/**
+ * Cap on bytes read from the socket, as a multiple of maxBytes. Decoded bytes are capped separately at
+ * maxBytes; this stops an endless stream of compressed data that decodes to little or nothing.
+ * 2x leaves room for incompressible-ish 1 MB bodies plus encoding overhead.
+ */
+const RAW_CAP_FACTOR = 2;
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -117,20 +130,20 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
     maxRedirects: config.maxRedirects ?? 4,
     delayMs: config.delayMs ?? 100,
   };
-  const allow = new Set((config.localAllowlist ?? []).map((s) => s.toLowerCase()));
-  const allowHosts = new Set([...allow].map((s) => s.slice(0, s.lastIndexOf(':'))));
+  const allow = new Set((config.unsafeTestAllowlist ?? []).map((s) => s.toLowerCase()));
 
-  const guarded = createGuardedLookup(config.resolve);
-  const lookup = ((hostname: string, a: unknown, b: unknown) =>
-    allowHosts.has(hostname.toLowerCase())
-      ? (dnsLookup as (...args: unknown[]) => void)(hostname, a, b)
-      : (guarded as unknown as (...args: unknown[]) => void)(hostname, a, b)) as unknown as typeof dnsLookup;
-
-  const agent = new Agent({
-    connect: { lookup, rejectUnauthorized: false },
+  // Allowlisted origins (exact host:port) use an agent with the system resolver; everything else the guarded one.
+  const guardedAgent = new Agent({
+    connect: { lookup: createGuardedLookup(config.resolve), rejectUnauthorized: false },
     keepAliveTimeout: 500,
     keepAliveMaxTimeout: 500,
   });
+  const openAgent = new Agent({
+    connect: { rejectUnauthorized: false },
+    keepAliveTimeout: 500,
+    keepAliveMaxTimeout: 500,
+  });
+  const hostPortOf = (url: URL): string => `${url.hostname}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`.toLowerCase();
 
   let made = 0;
   let gate: Promise<void> = Promise.resolve();
@@ -161,7 +174,7 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
       throw new FetchError('unsupported-target', 'Addresses with credentials are not allowed');
     }
     const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-    if (allow.has(`${url.hostname}:${port}`.toLowerCase())) return url;
+    if (allow.has(hostPortOf(url))) return url;
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (isForbiddenHostName(url.hostname) || (isIP(host) !== 0 && isForbiddenAddress(host))) {
       throw new FetchError('forbidden-address', 'Refusing to connect to a private or internal host');
@@ -172,12 +185,25 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
     return url;
   }
 
-  async function hop(url: URL, method: 'GET' | 'HEAD', opts: FetchOptions, maxBytes: number, signal: AbortSignal) {
+  async function hop(url: URL, method: 'GET' | 'HEAD', opts: FetchOptions, maxBytes: number, call: { overall?: AbortSignal }) {
     await startSlot();
-    signal.throwIfAborted();
+    // Deadlines start only now, so time spent queued behind other calls never counts. Each hop gets timeoutMs,
+    // and the whole call is capped at timeoutMs x (maxRedirects + 1), armed at the call's first slot.
+    const perHop = opts.timeoutMs ?? cfg.timeoutMs;
+    call.overall ??= AbortSignal.timeout(perHop * (cfg.maxRedirects + 1));
+    const signal = AbortSignal.any([AbortSignal.timeout(perHop), call.overall]);
+    try {
+      return await doHop(url, method, opts, maxBytes, signal);
+    } catch (e) {
+      if (signal.aborted && !(e instanceof FetchError)) throw new FetchError('timeout', 'The request timed out', { cause: e });
+      throw e;
+    }
+  }
+
+  async function doHop(url: URL, method: 'GET' | 'HEAD', opts: FetchOptions, maxBytes: number, signal: AbortSignal) {
     if (made >= cfg.maxRequests) throw new FetchError('budget-exhausted', 'Request budget exhausted');
     made++;
-    const res = await agent.request({
+    const res = await (allow.has(hostPortOf(url)) ? openAgent : guardedAgent).request({
       origin: url.origin,
       path: url.pathname + url.search,
       method,
@@ -203,8 +229,18 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
     const encoding = (headers['content-encoding'] ?? '').trim().toLowerCase();
     const decoder = decoderFor(encoding);
     const source: AsyncIterable<Buffer> = decoder ? res.body.pipe(decoder) : (res.body as AsyncIterable<Buffer>);
+    let rawExceeded = false;
     if (decoder) {
       res.body.on('error', (e: Error) => decoder.destroy(e));
+      let raw = 0;
+      res.body.on('data', (c: Buffer) => {
+        raw += c.length;
+        if (raw > maxBytes * RAW_CAP_FACTOR && !rawExceeded) {
+          rawExceeded = true;
+          res.body.destroy();
+          decoder.destroy();
+        }
+      });
     }
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -224,8 +260,9 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
       }
     } catch (e) {
       // A corrupt or cut-off compressed tail after some data is returned as truncated; otherwise surface the error.
-      if (signal.aborted || decoder === undefined || chunks.length === 0) throw e;
-      truncated = true;
+      if (rawExceeded) truncated = true;
+      else if (signal.aborted || decoder === undefined || chunks.length === 0) throw e;
+      else truncated = true;
     } finally {
       decoder?.destroy();
       res.body.destroy();
@@ -241,12 +278,12 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
       const started = Date.now();
       const method = opts.method ?? 'GET';
       const maxBytes = opts.maxBytes ?? cfg.maxBytes;
-      const signal = AbortSignal.timeout(opts.timeoutMs ?? cfg.timeoutMs);
+      const call: { overall?: AbortSignal } = {};
       let current = vet(rawUrl);
       const redirects: string[] = [];
       try {
         for (;;) {
-          const r = await hop(current, method, opts, maxBytes, signal);
+          const r = await hop(current, method, opts, maxBytes, call);
           if ('location' in r && r.location !== undefined) {
             if (redirects.length >= cfg.maxRedirects) {
               throw new FetchError('too-many-redirects', `More than ${cfg.maxRedirects} redirects`);
@@ -270,7 +307,6 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
           };
         }
       } catch (e) {
-        if (signal.aborted && !(e instanceof FetchError)) throw new FetchError('timeout', 'The request timed out', { cause: e });
         throw classify(e);
       }
     },
