@@ -21,7 +21,20 @@ const plain = (test: (body: string) => boolean) => (body: string, headers: Recor
   !looksHtml(body, headers) && test(body);
 
 const phpSource = (body: string): boolean => /^[\s\uFEFF]*<\?php/.test(body) && /DB_(NAME|USER|PASSWORD|HOST)/.test(body);
-const sqlDump = (body: string): boolean => /^(-- (MySQL|MariaDB) dump|CREATE TABLE|INSERT INTO)/m.test(body);
+const sqlDump = (body: string): boolean =>
+  /^(-- (MySQL|MariaDB|Adminer|phpMyAdmin SQL Dump)|\/\*!4\d{4}|DROP TABLE|CREATE TABLE|INSERT INTO)/m.test(body);
+
+/** Two or more assignment lines, or one whose key looks like a secret. Allows `export ` and mixed-case keys. */
+const envFile = (body: string): boolean => {
+  const keys = [...body.matchAll(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=/gm)].map((m) => m[1]!);
+  return keys.length >= 2 || keys.some((k) => /PASSWORD|SECRET|KEY|TOKEN/i.test(k));
+};
+
+/** A directory-listing page for wp-content/uploads: Apache "Index of" or a Caddy-style path title, plus listing structure. */
+const uploadsListing = (body: string): boolean =>
+  /<title>[^<]*\/wp-content\/uploads\b[^<]*<\/title>/i.test(body) &&
+  (/Parent Directory|href="\.\.\/?"/i.test(body) || /<th[^>]*>\s*(?:<a[^>]*>)?\s*Name\b[\s\S]*?\b(?:Size|Modified|Last modified)\b/i.test(body));
+
 
 const config = (id: string, path: string, label: string): Probe => ({
   id,
@@ -42,7 +55,7 @@ export const LEFTOVER_PROBES: Probe[] = [
     path: '.env',
     label: 'environment settings file',
     severity: 'critical',
-    matches: plain((body) => /^[A-Z][A-Z0-9_]*=/m.test(body)),
+    matches: plain(envFile),
   },
   { id: 'git-head', path: '.git/HEAD', label: 'Git repository data', severity: 'critical', matches: plain((body) => /^(ref: refs\/|[0-9a-f]{40}\s*$)/.test(body)) },
   {
@@ -50,7 +63,7 @@ export const LEFTOVER_PROBES: Probe[] = [
     path: 'wp-content/debug.log',
     label: 'WordPress debug log',
     severity: 'warning',
-    matches: plain((body) => /^\[\d{2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}:\d{2} [A-Za-z0-9_\/+-]+\] PHP /m.test(body)),
+    matches: plain((body) => /^\[\d{2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}:\d{2} [A-Za-z0-9_\/+-]+\] (?:PHP |WordPress database error|Fatal error|Warning:|Notice:|Deprecated:|Uncaught )/m.test(body)),
   },
   { id: 'backup-zip', path: 'backup.zip', label: 'site backup archive', severity: 'critical', matches: plain((body) => body.startsWith('PK\u0003\u0004')) },
   {
@@ -68,6 +81,6 @@ export const LEFTOVER_PROBES: Probe[] = [
     path: 'wp-content/uploads/',
     label: 'open uploads folder listing',
     severity: 'warning',
-    matches: (body) => /<title>Index of [^<]*\/wp-content\/uploads/i.test(body),
+    matches: uploadsListing,
   },
 ];

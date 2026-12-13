@@ -28,7 +28,7 @@ const MATCHING: Record<string, { body: string; type: string; severity: 'critical
   'phpinfo.php': { body: PHPINFO, type: 'text/html', severity: 'warning' },
   'info.php': { body: PHPINFO, type: 'text/html', severity: 'warning' },
   'wp-content/uploads/': {
-    body: '<html><head><title>Index of /wp-content/uploads</title></head></html>',
+    body: '<html><head><title>Index of /wp-content/uploads</title></head><body><a href="/wp-content/">Parent Directory</a></body></html>',
     type: 'text/html',
     severity: 'warning',
   },
@@ -86,7 +86,7 @@ describe('security.exposed-files', () => {
     const ctx = await makeContext({
       routes: {
         [`${O}/backup.sql`]: new FetchError('timeout', 'x'),
-        [`${O}/.env`]: text('A=b\n'),
+        [`${O}/.env`]: text('A=b\nC=d\n'),
       },
     });
     const out = await exposedFiles.run(ctx);
@@ -96,7 +96,7 @@ describe('security.exposed-files', () => {
 
   it('treats a redirect to another host as couldn\'t tell', async () => {
     const ctx = await makeContext({
-      routes: { [`${O}/.env`]: { status: 200, body: 'A=b\n', finalUrl: 'https://other.test/.env', redirects: ['https://other.test/.env'] } },
+      routes: { [`${O}/.env`]: { status: 200, body: 'A=b\nC=d\n', finalUrl: 'https://other.test/.env', redirects: ['https://other.test/.env'] } },
     });
     const out = await exposedFiles.run(ctx);
     expect(out.findings).toEqual([]);
@@ -188,9 +188,9 @@ describe('subdirectory installs name the real path', () => {
   }
 
   it('exposed-files', async () => {
-    const { ctx, fetcher } = await blogContext({ [`${O}/blog/.env`]: text('A=b\n') });
+    const { ctx, fetcher } = await blogContext({ [`${O}/blog/.env`]: text('A=b\nC=d\n') });
     const out = await exposedFiles.run(ctx);
-    expect(out.findings[0]!.evidence).toEqual(['found at /blog/.env (HTTP 200, 4 bytes)']);
+    expect(out.findings[0]!.evidence).toEqual(['found at /blog/.env (HTTP 200, 8 bytes)']);
     expect(out.findings[0]!.title).toContain('/blog/.env');
     expect(fetcher.calls.every((u) => u.startsWith(`${O}/blog/`))).toBe(true);
   });
@@ -207,6 +207,48 @@ describe('subdirectory installs name the real path', () => {
     const out = await xmlrpc.run(ctx);
     expect(out.findings[0]!.evidence.join(' ')).toContain('/blog/xmlrpc.php');
     expect(fetcher.calls).toEqual([`${O}/blog/xmlrpc.php`]);
+  });
+});
+
+describe('matcher variants', () => {
+  const run = async (path: string, body: string, type = 'text/plain') =>
+    (await exposedFiles.run(await makeContext({ routes: { [`${O}/${path}`]: text(body, type) } }))).findings.length;
+  const PAGE = (inner: string) => `<!DOCTYPE html><html><body><pre>${inner}</pre></body></html>`;
+
+  it.each([
+    ['WordPress-only debug log', 'wp-content/debug.log', '[12-Dec-2026 10:00:00 UTC] WordPress database error Table x for query y\n'],
+    ['Fatal error debug log', 'wp-content/debug.log', '[12-Dec-2026 10:00:00 UTC] Fatal error: boom\n'],
+    ['export-style env', '.env', 'export db_host = localhost\nexport db_user = root\n'],
+    ['single secret env line', '.env', 'Secret_Key = abc\n'],
+    ['/*!40101 SQL dump', 'db.sql', '/*!40101 SET NAMES utf8 */;\n'],
+    ['Adminer dump', 'backup.sql', '-- Adminer 4.8 MySQL dump\n'],
+    ['phpMyAdmin dump', 'db.sql', '-- phpMyAdmin SQL Dump\n-- version 5\n'],
+    ['DROP TABLE dump', 'backup.sql', 'DROP TABLE IF EXISTS `wp_users`;\n'],
+    ['INSERT INTO dump', 'db.sql', 'INSERT INTO wp_users VALUES (1);\n'],
+  ])('finds %s', async (_n, path, body) => {
+    expect(await run(path, body)).toBe(1);
+  });
+
+  it.each([
+    ['debug log line inside an HTML page', 'wp-content/debug.log', PAGE('[12-Dec-2026 10:00:00 UTC] WordPress database error x')],
+    ['two env-like lines inside an HTML page', '.env', PAGE('a=1\nb=2')],
+    ['SQL inside an HTML page', 'db.sql', PAGE('CREATE TABLE x;\n-- phpMyAdmin SQL Dump')],
+  ])('ignores %s', async (_n, path, body) => {
+    expect(await run(path, body, 'text/html')).toBe(0);
+  });
+
+  it('ignores a single non-secret env-like line of prose', async () => {
+    expect(await run('.env', 'x = 5\n')).toBe(0);
+  });
+
+  it('finds a Caddy-style uploads listing', async () => {
+    const body = '<html><head><title>/wp-content/uploads/</title></head><body><table><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead></table></body></html>';
+    expect(await run('wp-content/uploads/', body, 'text/html')).toBe(1);
+  });
+
+  it('ignores a page that only mentions the uploads folder, or an Index of title with no listing structure', async () => {
+    expect(await run('wp-content/uploads/', '<html><head><title>Fix /wp-content/uploads permissions</title></head><body><p>Name, Size</p></body></html>', 'text/html')).toBe(0);
+    expect(await run('wp-content/uploads/', '<html><head><title>Index of /wp-content/uploads</title></head><body>nothing</body></html>', 'text/html')).toBe(0);
   });
 });
 
