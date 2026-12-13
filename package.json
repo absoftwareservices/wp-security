@@ -1,0 +1,12 @@
+{
+  "name": "wp-audit-monorepo",
+  "private": true,
+  "version": "0.0.0",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

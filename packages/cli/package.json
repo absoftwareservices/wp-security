@@ -1,0 +1,29 @@
+{
+  "name": "@absoftware/wp-audit",
+  "version": "0.1.0",
+  "description": "Command line WordPress audit",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "wp-audit": "dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@absoftware/wp-audit-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
