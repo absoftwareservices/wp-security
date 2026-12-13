@@ -46,7 +46,10 @@ export const MAX_INDEX_ENTRIES = 500_000; // component entries across all keys
 export const MAX_SOFTWARE_PER_RECORD = 5000; // beyond this the build FAILS (never skips the record)
 export const MAX_RANGES_PER_SOFTWARE = 50;
 export const MAX_PATCHED_VERSIONS = 50;
-export const MAX_NOTICES = 20;
+export const MAX_NOTICES = 200; // distinct notice texts; beyond this the build FAILS (never skips records)
+export const MAX_RECORDS_PER_KEY = 10_000; // same limit parseIndex enforces
+export const MAX_INVALID_FRACTION = 0.01;
+export const MAX_INVALID_ABSOLUTE = 500;
 const MAX_TITLE = 300;
 const MAX_REMEDIATION = 500;
 
@@ -84,7 +87,7 @@ const indexSchema = z
     schemaVersion: z.literal(1),
     generatedAt: z.string().max(40),
     notices: z.array(noticeSchema).max(MAX_NOTICES),
-    records: z.record(z.string().regex(/^(?:core|plugin|theme):[a-z0-9][a-z0-9._-]{0,99}$/), z.array(recordSchema).max(10_000)),
+    records: z.record(z.string().regex(/^(?:core|plugin|theme):[a-z0-9][a-z0-9._-]{0,99}$/), z.array(recordSchema).max(MAX_RECORDS_PER_KEY)),
   })
   .superRefine((idx, ctx) => {
     for (const [key, recs] of Object.entries(idx.records)) {
@@ -153,6 +156,8 @@ export interface BuildStats {
 export interface BuildLimits {
   maxFeedBytes?: number;
   maxRecords?: number;
+  maxInvalidFraction?: number;
+  maxInvalidAbsolute?: number;
 }
 
 function normBound(v: unknown, stats: BuildStats): string {
@@ -236,7 +241,7 @@ class Builder {
     if (!n.notice || !n.license || !noticeSchema.safeParse(n).success) return undefined;
     const i = this.notices.findIndex((x) => x.holder === holder && x.notice === n.notice && x.license === n.license);
     if (i >= 0) return i;
-    if (this.notices.length >= MAX_NOTICES) return undefined;
+    if (this.notices.length >= MAX_NOTICES) throw new FeedError('too-large');
     this.notices.push(n);
     return this.notices.length - 1;
   }
@@ -279,7 +284,7 @@ class Builder {
     const staged: [string, VulnRecord][] = [];
     for (const sw of r.software) {
       const s = softwareSchema.safeParse(sw);
-      const type = s.success ? s.data.type : '';
+      const type = s.success ? s.data.type.trim().toLowerCase() : '';
       const slug = s.success ? s.data.slug.trim().toLowerCase() : '';
       if (!s.success || (type !== 'plugin' && type !== 'theme' && type !== 'core') || (type !== 'core' && !SLUG_RE.test(slug))) {
         this.stats.skippedSoftware = (this.stats.skippedSoftware ?? 0) + 1;
@@ -295,11 +300,24 @@ class Builder {
     if (this.entries + staged.length > MAX_INDEX_ENTRIES) throw new FeedError('too-large');
     for (const [key, rec] of staged) {
       const list = this.records.get(key);
+      if (list && list.length >= MAX_RECORDS_PER_KEY) throw new FeedError('too-large');
       if (list) list.push(rec);
       else this.records.set(key, [rec]);
     }
     this.entries += staged.length;
     this.stats.recordsIndexed++;
+  }
+}
+
+/** Fails when too many records/software entries could not be read: partial schema drift must be loud. */
+function checkDrift(stats: BuildStats, limits: BuildLimits): void {
+  const maxFraction = limits.maxInvalidFraction ?? MAX_INVALID_FRACTION;
+  const maxAbsolute = limits.maxInvalidAbsolute ?? MAX_INVALID_ABSOLUTE;
+  const k = stats.skipped;
+  const invalid = (k['invalid-record'] ?? 0) + (k['invalid-id'] ?? 0) + (k['no-valid-software'] ?? 0) + (k['no-notice'] ?? 0) + (stats.skippedSoftware ?? 0);
+  const considered = stats.recordsSeen - (k['informational'] ?? 0) - (k['unpublished'] ?? 0);
+  if (invalid > 0 && (invalid > maxAbsolute || invalid / Math.max(considered, 1) > maxFraction)) {
+    throw new FeedError('schema-drift', `${invalid} of ${considered} records could not be read`);
   }
 }
 
@@ -350,6 +368,7 @@ export async function buildIndex(
     for (const s of [feed as Readable, counter, parsed, objects]) s.destroy?.();
   }
   if (pipeError) throw toFeedError(pipeError);
+  checkDrift(stats, limits);
   if (builder.stats.recordsIndexed === 0) throw new FeedError('empty');
   return {
     schemaVersion: 1,

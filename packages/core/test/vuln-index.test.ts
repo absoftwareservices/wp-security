@@ -171,7 +171,7 @@ describe('untrusted feed content', () => {
     feed['bad-7'] = { ...feed['00000000-0000-4000-8000-000000000001'], software: [{ type: 'mu-plugin', slug: 'x', affected_versions: {}, patched_versions: [] }] };
     feed['bad-8'] = { ...feed['00000000-0000-4000-8000-000000000001'], copyrights: {} };
     const stats: BuildStats = { recordsSeen: 0, recordsIndexed: 0, skipped: {} };
-    const index = await build(feed, stats);
+    const index = await build(feed, stats, { maxInvalidFraction: 1 });
     expect(Object.keys(index.records).sort()).toEqual(['core:wordpress', 'plugin:a', 'plugin:b', 'plugin:example', 'theme:exampletheme']);
     expect(stats.recordsSeen).toBe(14);
     const skipped = Object.values(stats.skipped).reduce((a, b) => a + b, 0);
@@ -328,4 +328,54 @@ describe('fix round 1: timeout mapping', () => {
     const s = await fetchWordfenceFeed('k', http, 50);
     await expect(buildIndex(s, NOW)).rejects.toMatchObject({ kind: 'timeout' });
   });
+});
+
+describe('fix round 2: schema drift is loud', () => {
+  const ID = '00000000-0000-4000-8000-000000000002';
+  const manyFeed = (n: number, mutate?: (i: number, rec: any) => void) => {
+    const base = sampleFeed()[ID]!;
+    const feed: Record<string, any> = {};
+    for (let i = 0; i < n; i++) {
+      const rec = { ...base, id: `id-${i}`, software: [{ ...base.software[0], slug: `p${i}`, type: 'plugin' }] };
+      mutate?.(i, rec);
+      feed[`k${i}`] = rec;
+    }
+    return feed;
+  };
+
+  it('2% unreadable records -> FeedError schema-drift with counts only', async () => {
+    const err = await build(manyFeed(1000, (i, r) => i % 50 === 0 && (r.title = 5))).catch((e) => e);
+    expect(err).toBeInstanceOf(FeedError);
+    expect(err.kind).toBe('schema-drift');
+    expect(err.message).toMatch(/20 of 1000/);
+  });
+  it('0.5% unreadable records build, and the count is in stats', async () => {
+    const stats: BuildStats = { recordsSeen: 0, recordsIndexed: 0, skipped: {} };
+    const index = await build(manyFeed(1000, (i, r) => i % 200 === 0 && (r.title = 5)), stats);
+    expect(stats.skipped['invalid-record']).toBe(5);
+    expect(Object.keys(index.records)).toHaveLength(995);
+  });
+  it('drifted software type on 40% fails', async () => {
+    await expect(build(manyFeed(100, (i, r) => i % 5 < 2 && (r.software[0].type = 'kind')))).rejects.toMatchObject({ kind: 'schema-drift' });
+  });
+  it('informational and unpublished records never trigger it', async () => {
+    const index = await build(manyFeed(100, (i, r) => (i % 2 ? (r.informational = true) : i % 4 === 0 ? (r.published = null) : undefined)));
+    expect(Object.keys(index.records).length).toBeGreaterThan(0);
+  });
+  it("'Plugin' case drift is still indexed", async () => {
+    const index = await build(manyFeed(10, (_i, r) => (r.software[0].type = 'Plugin')));
+    expect(Object.keys(index.records)).toHaveLength(10);
+  });
+  it('25 distinct notices -> every record indexed', async () => {
+    const index = await build(manyFeed(25, (i, r) => (r.copyrights = { defiant: { ...r.copyrights.defiant, notice: `Copyright 20${10 + i} Defiant Inc.` } })));
+    expect(Object.keys(index.records)).toHaveLength(25);
+    expect(index.notices).toHaveLength(25);
+    expect(() => parseIndex(JSON.parse(JSON.stringify(index)))).not.toThrow();
+  });
+  it('more than MAX_NOTICES distinct notices fails too-large', async () => {
+    await expect(build(manyFeed(201, (i, r) => (r.copyrights = { defiant: { ...r.copyrights.defiant, notice: `Copyright ${i} Defiant Inc.` } })))).rejects.toMatchObject({ kind: 'too-large' });
+  });
+  it('more than 10k records under one key fails too-large', async () => {
+    await expect(build(manyFeed(10_001, (_i, r) => (r.software[0].slug = 'same')))).rejects.toMatchObject({ kind: 'too-large' });
+  }, 30_000);
 });

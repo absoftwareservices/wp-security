@@ -76,4 +76,8 @@ describe('fetchWordfenceFeed', () => {
     const http = (async () => new Response(null, { status: 200 })) as typeof fetch;
     await expect(fetchWordfenceFeed(KEY, http)).rejects.toBeInstanceOf(FeedError);
   });
+
+  it.each([0, -1, NaN, Infinity, '5' as unknown as number])('a bad timeoutMs (%s) is a TypeError, not a FeedError', async (t) => {
+    await expect(fetchWordfenceFeed(KEY, stub(200).http, t)).rejects.toBeInstanceOf(TypeError);
+  });
 });
