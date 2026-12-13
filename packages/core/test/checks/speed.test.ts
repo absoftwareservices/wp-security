@@ -1,3 +1,4 @@
+import { cleanText, evidenceLine } from '../../src/checks/shared.js';
 import { allChecks } from '../../src/checks/registry.js';
 import { PageSpeedError, type PageSpeedClient, type PageSpeedSummary } from '../../src/data/pagespeed.js';
 import { makeContext } from '../helpers/context.js';
@@ -360,5 +361,59 @@ describe('speed.plugin-bloat', () => {
     const base = await makeContext({ data: { pageSpeed: client } });
     await byId('speed.plugin-bloat').run(base);
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+/** Node 22 isWellFormed(); the repo's TS lib predates its typings. */
+const wellFormed = (str: string): boolean => (str as unknown as { isWellFormed(): boolean }).isWellFormed();
+
+describe('caps never split a surrogate pair', () => {
+  const pieces = ['😀', '𠮷', '漢', 'é', 'a'];
+  const cap = (s: string, n: number) => cleanText(s, n);
+
+  it.each([40, 60, 300])('cleanText cap %i: every astral straddle is well formed and within the cap', (n) => {
+    for (const p of pieces) {
+      for (let pad = n - 3; pad <= n + 2; pad++) {
+        const out = cap('x'.repeat(pad) + p + 'tail' + p, n);
+        expect(wellFormed(out), `${p} pad ${pad}`).toBe(true);
+        expect(out.length).toBeLessThanOrEqual(n);
+      }
+    }
+  });
+
+  it('strips lone surrogates from input', () => {
+    expect(wellFormed(cleanText('a\ud83db\ude00c\udc00d', 100))).toBe(true);
+    expect(cleanText('a\ud83d', 100)).toBe('a');
+  });
+
+  it('keeps whole pairs that fit', () => {
+    expect(cleanText('😀😀', 4)).toBe('😀😀');
+    expect(cleanText('😀😀', 3)).toBe('😀');
+  });
+
+  it('evidenceLine stays well formed and <=300', () => {
+    for (let pad = 296; pad <= 301; pad++) {
+      const out = evidenceLine('y'.repeat(pad) + '😀😀');
+      expect(wellFormed(out)).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it.each([
+    ['speed.images', 'uses-optimized-image'],
+    ['speed.caching-headers', 'uses-long-cache-ttl'],
+  ])('%s: astral titles at the 40-char cut keep lines well formed and the N more suffix right', async (id, idp) => {
+    for (let pad = 36; pad <= 41; pad++) {
+      const opps = Array.from({ length: 9 }, (_, i) => ({ id: `${idp}-${i}`, title: 'z'.repeat(pad) + '😀😀😀', savingsBytes: (900 - i) * KB }));
+      const { ctx } = await ctxWith(makeSummary({ opportunities: opps }));
+      const lines = (await byId(id).run(ctx)).findings[0]!.evidence;
+      for (const l of lines) {
+        expect(wellFormed(l), `pad ${pad}`).toBe(true);
+        expect(l.length).toBeLessThanOrEqual(300);
+      }
+      const list = lines[1]!;
+      const shown = list.split('; ').filter((x) => !/^\d+ more$/.test(x)).length;
+      expect(list).toMatch(new RegExp(`; ${9 - shown} more$`));
+    }
   });
 });

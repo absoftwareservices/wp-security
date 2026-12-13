@@ -7,11 +7,18 @@ import { PageSpeedError, type PageSpeedSummary } from '../data/pagespeed.js';
 
 /** Text that came from the scanned site or a feed is data: control characters become spaces and the length is capped. */
 export function cleanText(s: unknown, max = 100): string {
-  return String(s)
+  const t = String(s)
+    // Lone surrogates (unpaired halves of an astral character) are dropped; whole pairs are kept.
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max);
+    .trim();
+  if (t.length <= max) return t;
+  // The cap is in UTF-16 units; never cut between the two halves of a pair.
+  let cut = max;
+  const last = t.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut--;
+  return t.slice(0, Math.max(cut, 0)).trim();
 }
 
 export const MAX_EVIDENCE = 300;
