@@ -48,6 +48,25 @@ describe('createTlsProbe', () => {
     expect(info.error).toBeUndefined();
   });
 
+  it('refuses a private address from a plain injected lookup too (the probe checks the answer itself)', async () => {
+    const sv = await localTls();
+    const s = seam(sv.port);
+    const rawLookup = ((_h: string, _o: unknown, cb: (e: Error | null, a?: unknown) => void) => cb(null, [{ address: '10.0.0.5', family: 4 }])) as unknown as import('../src/net/address-guard.js').LookupFn;
+    const info = await createTlsProbe({ lookup: rawLookup, connect: s.connect })('example.test');
+    expect(info.authorized).toBe(false);
+    expect(info.error).toBeDefined();
+    expect(s.seen).toHaveLength(0);
+    expect(sv.connections()).toBe(0);
+  });
+
+  it('the timeout bounds the DNS lookup too', async () => {
+    const hang = ((() => {}) as unknown) as import('../src/net/address-guard.js').LookupFn;
+    const t0 = Date.now();
+    const info = await createTlsProbe({ lookup: hang, timeoutMs: 80 })('example.test');
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(info).toEqual({ authorized: false, error: 'timed out' });
+  });
+
   it('refuses a host that resolves to a private address without connecting', async () => {
     const sv = await localTls();
     const s = seam(sv.port);

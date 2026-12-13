@@ -1,12 +1,12 @@
 import * as tls from 'node:tls';
 import { isIP } from 'node:net';
-import { createGuardedLookup, isForbiddenHostName, type LookupFn } from './address-guard.js';
+import { createGuardedLookup, isForbiddenAddress, isForbiddenHostName, type LookupFn } from './address-guard.js';
 import type { TlsInfo, TlsProbe } from '../checks/types.js';
 
 export interface TlsProbeOptions {
   /** Guarded DNS lookup; defaults to `createGuardedLookup()`. Tests inject a stub resolver through it. */
   lookup?: LookupFn;
-  /** Whole-probe timeout in ms (default 6000). */
+  /** Whole-probe timeout in ms (default 6000), counted from the start: it covers the DNS lookup as well as the handshake. */
   timeoutMs?: number;
   /** Replaces `tls.connect`. Tests only: lets a loopback server stand in for the checked address. */
   connect?: typeof tls.connect;
@@ -39,7 +39,7 @@ function resolveChecked(lookup: LookupFn, host: string): Promise<string> {
 
 /**
  * Reads a host's certificate on port 443 only. The host is vetted first (IP literals never reach the lookup), resolved
- * through the guarded lookup, and the socket connects to the checked IP with SNI set to the host. Certificate trust is
+ * through the guarded lookup (the returned address is vetted again before connecting), and the socket connects to the checked IP with SNI set to the host. One timeout, started before the lookup, bounds the whole probe. Certificate trust is
  * NOT enforced here (`rejectUnauthorized: false`, so an expired or self-signed certificate can still be read); validity
  * is recorded separately in `authorized` / `authorizationError`. No data is sent after the handshake and no credentials
  * exist in this path. Never throws: any failure is `{ authorized: false, error }`, which callers treat as "couldn't tell".
@@ -53,46 +53,52 @@ export function createTlsProbe(opts: TlsProbeOptions = {}): TlsProbe {
     const host = typeof hostname === 'string' ? hostname.trim().replace(/^\[|\]$/g, '') : '';
     if (host === '' || isForbiddenHostName(host)) return fail('address not allowed');
 
-    let ip: string;
-    try {
-      ip = isIP(host) !== 0 ? host : await resolveChecked(lookup, host);
-    } catch {
-      return fail('address could not be resolved or is not allowed');
-    }
-
     return new Promise<TlsInfo>((resolve) => {
       let socket: tls.TLSSocket | undefined;
-      let timer: NodeJS.Timeout | undefined;
       let done = false;
       const finish = (info: TlsInfo): void => {
         if (done) return;
         done = true;
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
         socket?.destroy();
         resolve(info);
       };
-      try {
-        socket = connect(
-          { host: ip, port: 443, servername: isIP(host) !== 0 ? undefined : host, rejectUnauthorized: false },
-          () => {
-            try {
-              const cert = socket!.getPeerCertificate();
-              const validTo = cert && typeof cert.valid_to === 'string' ? new Date(cert.valid_to) : undefined;
-              const info: TlsInfo = { authorized: socket!.authorized === true };
-              if (!info.authorized) info.authorizationError = mapAuthorizationError(socket!.authorizationError);
-              if (validTo && !Number.isNaN(validTo.getTime())) info.validTo = validTo;
-              finish(info);
-            } catch {
-              finish(fail('certificate could not be read'));
-            }
-          },
-        );
-        timer = setTimeout(() => finish(fail('timed out')), timeoutMs);
-        socket.on('error', () => finish(fail('TLS connection failed')));
-        socket.on('close', () => finish(fail('connection closed before the certificate was read')));
-      } catch {
-        finish(fail('TLS connection failed'));
-      }
+      // Started before the DNS lookup, so it bounds the whole probe.
+      const timer = setTimeout(() => finish(fail('timed out')), timeoutMs);
+      timer.unref?.();
+
+      void (async () => {
+        let ip: string;
+        try {
+          ip = isIP(host) !== 0 ? host : await resolveChecked(lookup, host);
+        } catch {
+          return finish(fail('address could not be resolved or is not allowed'));
+        }
+        // Defence in depth: whatever lookup was injected, the address it returned is vetted again here.
+        if (done) return;
+        if (isForbiddenAddress(ip)) return finish(fail('address not allowed'));
+        try {
+          socket = connect(
+            { host: ip, port: 443, servername: isIP(host) !== 0 ? undefined : host, rejectUnauthorized: false },
+            () => {
+              try {
+                const cert = socket!.getPeerCertificate();
+                const validTo = cert && typeof cert.valid_to === 'string' ? new Date(cert.valid_to) : undefined;
+                const info: TlsInfo = { authorized: socket!.authorized === true };
+                if (!info.authorized) info.authorizationError = mapAuthorizationError(socket!.authorizationError);
+                if (validTo && !Number.isNaN(validTo.getTime())) info.validTo = validTo;
+                finish(info);
+              } catch {
+                finish(fail('certificate could not be read'));
+              }
+            },
+          );
+          socket.on('error', () => finish(fail('TLS connection failed')));
+          socket.on('close', () => finish(fail('connection closed before the certificate was read')));
+        } catch {
+          finish(fail('TLS connection failed'));
+        }
+      })();
     });
   };
 }
