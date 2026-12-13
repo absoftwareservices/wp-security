@@ -8,6 +8,8 @@ import { detectWordPress } from './detect/wordpress.js';
 /** Pages nested deeper or with more open tags than this are not parsed: tree traversal is quadratic on deep trees. */
 export const MAX_HTML_DEPTH = 256;
 export const MAX_HTML_TAGS = 25_000;
+/** Selector cost is quadratic in the number of root-level children; real documents have a handful. */
+export const MAX_ROOT_ELEMENTS = 1_000;
 /** A 200 answer is only judged a firewall interstitial when it is this small and shows no WordPress signal. */
 const INTERSTITIAL_MAX_BYTES = 20_000;
 
@@ -46,8 +48,10 @@ class TooComplex extends Error {}
 function screen(html: string): void {
   let depth = 0;
   let opened = 0;
+  let roots = 0;
   const parser = new Parser({
     onopentag() {
+      if (depth === 0 && ++roots > MAX_ROOT_ELEMENTS) throw new TooComplex();
       depth++;
       opened++;
       if (depth > MAX_HTML_DEPTH || opened > MAX_HTML_TAGS) throw new TooComplex();

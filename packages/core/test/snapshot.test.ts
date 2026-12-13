@@ -3,6 +3,7 @@ import { buildSnapshot, detectBlocked } from '../src/snapshot.js';
 import { FetchError } from '../src/net/safe-fetcher.js';
 import { normalizeTarget } from '../src/target.js';
 import { wpSiteRoutes } from './helpers/wp-fixture.js';
+import { detectWordPress } from '../src/detect/wordpress.js';
 import { stubFetcher } from './helpers/stub-fetcher.js';
 
 describe('detectBlocked', () => {
@@ -104,7 +105,7 @@ describe('buildSnapshot', () => {
   });
 
   it('parses a page with 20k elements and refuses 90k quickly', async () => {
-    const s = await buildSnapshot(page('<span></span>'.repeat(20_000)), target);
+    const s = await buildSnapshot(page(`<body>${'<span></span>'.repeat(20_000)}</body>`), target);
     expect(s.unreachable).toBeUndefined();
     const t0 = Date.now();
     expect((await buildSnapshot(page('<span></span>'.repeat(90_000)), target)).unreachable).toBe('page too complex to read');
@@ -153,5 +154,28 @@ describe('buildSnapshot', () => {
       target,
     );
     expect(art.blocked).toBeUndefined();
+  });
+
+  it.each([24_999, 1_001, 1_000])('flat root with %s siblings stays fast for queries', async (n) => {
+    const t0 = Date.now();
+    const s = await buildSnapshot(page('<i></i>'.repeat(n)), target);
+    detectWordPress(s);
+    s.$('*').length;
+    s.$('[src],[href]').length;
+    s.$('title').text();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    if (n > 1_000) expect(s.unreachable).toBe('page too complex to read');
+    else expect(s.unreachable).toBeUndefined();
+  });
+
+  it('still parses and detects a 5k-children body and the fixture', async () => {
+    const big = await buildSnapshot(
+      page(`<html><head><meta name="generator" content="WordPress 6.8"></head><body>${'<i></i>'.repeat(5000)}</body></html>`),
+      target,
+    );
+    expect(big.unreachable).toBeUndefined();
+    expect(detectWordPress(big).detected).toBe(true);
+    const fx = await buildSnapshot(stubFetcher(wpSiteRoutes('https://example.com')), target);
+    expect(detectWordPress(fx).detected).toBe(true);
   });
 });
