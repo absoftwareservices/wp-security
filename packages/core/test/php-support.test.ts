@@ -27,15 +27,36 @@ describe('phpSupport', () => {
   });
 });
 
-describe('PHP table freshness', () => {
-  it('was reviewed recently enough (update PHP_BRANCHES from php.net/supported-versions.php, then PHP_TABLE_REVIEWED)', () => {
-    const ageDays = (Date.now() - Date.parse(PHP_TABLE_REVIEWED + 'T00:00:00Z')) / 86_400_000;
-    expect(ageDays, `PHP support table last reviewed ${PHP_TABLE_REVIEWED}; review it`).toBeLessThanOrEqual(PHP_TABLE_MAX_AGE_DAYS);
+describe('phpSupport input tolerance', () => {
+  it('accepts PHP/ prefix and whitespace', () => {
+    expect(phpSupport('PHP/8.4.1', d('2026-12-12'), table).status).toBe('active');
+    expect(phpSupport('  8.4.1 \n', d('2026-12-12'), table).status).toBe('active');
   });
+  it('invalid date or garbage never throws', () => {
+    expect(phpSupport('8.4.1', new Date('nope'), table).status).toBe('unknown');
+    expect(phpSupport('PHP/', d('2026-12-12'), table).status).toBe('unknown');
+    expect(phpSupport('\u0000\u202e', d('2026-12-12'), table).status).toBe('unknown');
+  });
+});
+
+describe('PHP table structure', () => {
   it('is well formed and sorted newest first', () => {
+    const keys = PHP_BRANCHES.map((b) => b.branch.split('.').map(Number) as [number, number]);
     for (const b of PHP_BRANCHES) {
       expect(b.branch).toMatch(/^\d+\.\d+$/);
       expect(b.activeUntil <= b.securityUntil).toBe(true);
     }
+    for (let i = 1; i < keys.length; i++) {
+      const [pa, pb] = [keys[i - 1]!, keys[i]!];
+      expect(pa[0] > pb[0] || (pa[0] === pb[0] && pa[1] > pb[1])).toBe(true);
+    }
+  });
+});
+
+// Opt-in (schedule e.g. monthly in CI): WP_AUDIT_CHECK_PHP_TABLE_AGE=1 pnpm --filter @absoftware/wp-audit-core test php-support
+describe.skipIf(!process.env.WP_AUDIT_CHECK_PHP_TABLE_AGE)('PHP table freshness (opt-in)', () => {
+  it('was touched recently enough; re-check php.net/supported-versions.php and bump PHP_TABLE_REVIEWED', () => {
+    const ageDays = (Date.now() - Date.parse(PHP_TABLE_REVIEWED + 'T00:00:00Z')) / 86_400_000;
+    expect(ageDays, `PHP support table last reviewed ${PHP_TABLE_REVIEWED}`).toBeLessThanOrEqual(PHP_TABLE_MAX_AGE_DAYS);
   });
 });

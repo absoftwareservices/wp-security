@@ -71,6 +71,29 @@ describe('wporg client', () => {
     expect(e2).toEqual({ status: 'closed', slug: 'old' });
   });
 
+  it('failed fetches are never verdicts', async () => {
+    const st = async (status: number, body: string) =>
+      (await createWpOrgClient({ http: stub(() => new Response(body, { status })).http }).plugin('a')).status;
+    expect(await st(503, JSON.stringify({ error: 'Service closed for maintenance' }))).toBe('error');
+    expect(await st(429, JSON.stringify({ error: 'Plugin not found.' }))).toBe('error');
+    expect(await st(404, JSON.stringify({ error: 'rate limited' }))).toBe('error');
+    expect(await st(404, '<html>Bad gateway</html>')).toBe('error');
+    expect(await st(404, '{}')).toBe('error');
+    expect(await st(404, JSON.stringify({ error: 'Plugin not found.' }))).toBe('not-found');
+    expect(await st(404, JSON.stringify({ error: 'closed', closed_date: '2023-01-02' }))).toBe('closed');
+    expect(await st(404, '')).toBe('not-found');
+  });
+
+  it('slugs are case-insensitive: one request', async () => {
+    const s = stub(() => json({ version: '1.0' }));
+    const c = createWpOrgClient({ http: s.http });
+    const e = await c.plugin('Akismet');
+    await c.plugin('akismet');
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.url.searchParams.get('request[slug]')).toBe('akismet');
+    expect(e.slug).toBe('akismet');
+  });
+
   it('200 with error body "not found" is not-found, with unknown error is error', async () => {
     expect((await createWpOrgClient({ http: stub(() => json({ error: 'Plugin not found.' })).http }).plugin('z')).status).toBe('not-found');
     expect((await createWpOrgClient({ http: stub(() => json({ error: 'weird' })).http }).plugin('z')).status).toBe('error');

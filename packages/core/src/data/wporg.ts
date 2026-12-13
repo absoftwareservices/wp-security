@@ -89,7 +89,7 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
   const http = opts.http ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 8000;
 
-  async function get(url: string): Promise<{ status: number; body: unknown } | { failure: string }> {
+  async function get(url: string): Promise<{ status: number; body: unknown; empty: boolean } | { failure: string }> {
     try {
       const res = await http(url, {
         method: 'GET',
@@ -100,7 +100,7 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
       });
       const text = await readCapped(res);
       if (text === undefined) return { failure: 'response too large or unreadable' };
-      return { status: res.status, body: text === '' ? undefined : parseJson(text) };
+      return { status: res.status, body: text === '' ? undefined : parseJson(text), empty: text.trim() === '' };
     } catch (e) {
       const name = e instanceof Error ? e.name : '';
       return { failure: name === 'TimeoutError' || name === 'AbortError' ? 'timed out' : 'request failed' };
@@ -115,6 +115,7 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
   }
 
   async function lookup(kind: 'plugin' | 'theme', slug: string): Promise<DirectoryEntry> {
+    slug = slug.toLowerCase();
     if (!SLUG_RE.test(slug)) return { status: 'error', slug: slug.slice(0, 100), reason: 'invalid slug' };
     const q = new URLSearchParams(
       kind === 'plugin'
@@ -124,7 +125,9 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
     const r = await get(`${BASE}/${kind}s/info/1.2/?${q.toString()}`);
     if ('failure' in r) return { status: 'error', slug, reason: r.failure };
 
-    // Parse the body first: wordpress.org says "closed" or "not found" in it.
+    // Parse the body first, but only trust its verdict text on 200/404:
+    // a 429/5xx body ("Service closed for maintenance") is a failed fetch, not a verdict.
+    if (r.status !== 200 && r.status !== 404) return { status: 'error', slug, reason: `HTTP ${r.status}` };
     const err = errorSchema.safeParse(r.body);
     if (err.success) {
       const msg = err.data.error.toLowerCase();
@@ -134,8 +137,10 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
       }
       if (msg.includes('not found')) return { status: 'not-found', slug };
     }
-    if (r.status === 404 && (r.body === undefined || err.success)) return { status: 'not-found', slug };
-    if (r.status !== 200) return { status: 'error', slug, reason: `HTTP ${r.status}` };
+    if (r.status === 404) {
+      // A bare empty 404 means not-found; anything else (HTML from a proxy, unknown error text) is couldn't tell.
+      return r.empty ? { status: 'not-found', slug } : { status: 'error', slug, reason: 'HTTP 404 with unrecognised body' };
+    }
     const info = infoSchema.safeParse(r.body);
     if (!info.success) return { status: 'error', slug, reason: 'unexpected response' };
     const lastUpdated = parseDate(info.data.last_updated);
@@ -146,7 +151,8 @@ export function createWpOrgClient(opts: { http?: typeof fetch; timeoutMs?: numbe
 
   let core: Promise<string | undefined> | undefined;
   const cache = { plugin: new Map<string, Promise<DirectoryEntry>>(), theme: new Map<string, Promise<DirectoryEntry>>() };
-  const cached = (kind: 'plugin' | 'theme', slug: string) => {
+  const cached = (kind: 'plugin' | 'theme', rawSlug: string) => {
+    const slug = rawSlug.toLowerCase();
     let p = cache[kind].get(slug);
     if (!p) {
       p = lookup(kind, slug);

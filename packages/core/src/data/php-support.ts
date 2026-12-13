@@ -1,9 +1,15 @@
 /**
  * PHP supported-versions table. HAND-MAINTAINED: the one dataset in this repo
  * that is copied by hand. Source: https://www.php.net/supported-versions.php
- * Dates are the end of the active-support and security-support windows.
- * Update PHP_BRANCHES, then PHP_TABLE_REVIEWED; a test fails once the table
- * is older than PHP_TABLE_MAX_AGE_DAYS.
+ *
+ * Release checklist: the dates must be checked against
+ * https://www.php.net/supported-versions.php before each release. The author
+ * has NOT verified these dates against php.net; PHP_TABLE_REVIEWED records the
+ * date the table was last touched, not a verification. A PHP branch newer than
+ * the table yields status 'unknown' (couldn't tell), never eol or supported.
+ *
+ * Staleness check: test/php-support.test.ts has an opt-in age check that runs
+ * only with WP_AUDIT_CHECK_PHP_TABLE_AGE=1 (schedule it, e.g. a monthly CI cron).
  */
 export const PHP_TABLE_REVIEWED = '2026-12-12';
 export const PHP_TABLE_MAX_AGE_DAYS = 365;
@@ -35,13 +41,14 @@ export const PHP_BRANCHES: PhpBranch[] = [
 ];
 
 function parseBranch(v: string): [number, number] | undefined {
-  const m = /^\s*(\d{1,3})\.(\d{1,3})(?:\.|$|[^\d.])/.exec(v) ?? /^\s*(\d{1,3})\.(\d{1,3})\s*$/.exec(v);
+  const m = /^\s*(?:PHP\/)?(\d{1,3})\.(\d{1,3})(?:\.|$|[^\d.])/.exec(v) ?? /^\s*(?:PHP\/)?(\d{1,3})\.(\d{1,3})\s*$/.exec(v);
   return m ? [Number(m[1]), Number(m[2])] : undefined;
 }
 const cmp = (a: [number, number], b: [number, number]) => a[0] - b[0] || a[1] - b[1];
 
 /** Support status of a PHP version at `now`. Versions outside or between table rows are 'unknown' (except older than the table: eol). */
 export function phpSupport(version: string, now: Date, table: PhpBranch[] = PHP_BRANCHES): PhpStatus {
+  if (Number.isNaN(now.getTime())) return { branch: String(version).slice(0, 20), status: 'unknown' };
   const parsed = parseBranch(version);
   if (!parsed || table.length === 0) return { branch: version.slice(0, 20), status: 'unknown' };
   const branch = `${parsed[0]}.${parsed[1]}`;
