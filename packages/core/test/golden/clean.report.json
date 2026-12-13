@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "tool": {
+    "name": "wp-audit",
+    "version": "0.1.0"
+  },
+  "target": {
+    "url": "https://example.test/",
+    "finalUrl": "https://example.test/"
+  },
+  "scannedAt": "2026-12-12T00:00:00.000Z",
+  "wordpress": {
+    "detected": true,
+    "signals": [
+      "generator meta tag: WordPress 6.8",
+      "REST API discovery link tag: https://api.w.org/ https://example.test/wp-json/",
+      "asset under /wp-content/: https://example.test/wp-content/plugins/akismet/assets/app.js?ver=5.3"
+    ]
+  },
+  "score": {
+    "value": 100,
+    "counts": {
+      "critical": 0,
+      "warning": 0,
+      "info": 0
+    }
+  },
+  "findings": [],
+  "couldntTell": [
+    {
+      "checkId": "security.php-version",
+      "group": "security",
+      "reason": "the PHP version is not visible from outside (no PHP version in the response headers)"
+    }
+  ],
+  "detected": [
+    {
+      "type": "core",
+      "slug": "wordpress",
+      "version": "6.8",
+      "versionSource": "generator",
+      "confidence": "exact"
+    },
+    {
+      "type": "theme",
+      "slug": "twentytwentyfive",
+      "version": "1.0",
+      "versionSource": "style",
+      "confidence": "exact"
+    },
+    {
+      "type": "plugin",
+      "slug": "akismet",
+      "version": "5.3",
+      "versionSource": "asset",
+      "confidence": "inferred"
+    },
+    {
+      "type": "plugin",
+      "slug": "contact-form-7",
+      "version": "6.0",
+      "versionSource": "asset",
+      "confidence": "inferred"
+    }
+  ],
+  "caching": [],
+  "notes": [
+    "2 plugins seen: 0 with a version read from the site, 2 with a version only inferred from page assets (low confidence), 0 not checked.",
+    "1 theme seen: 1 with a version read from the site, 0 not checked.",
+    "Made 25 requests to the site."
+  ],
+  "dataFreshness": {
+    "vulnerabilityIndexUpdatedAt": "2026-12-11T00:00:00Z"
+  }
+}
