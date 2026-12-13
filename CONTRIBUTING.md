@@ -10,6 +10,13 @@ pnpm typecheck && pnpm test
 
 The command line imports core from `packages/core/dist`, so core is built first; the root scripts take care of the order. Tests never use the network. Tests that talk to real services live under `packages/core/test/live/` (and one in `packages/cli/test/e2e.test.ts`) and skip unless `WP_AUDIT_LIVE=1`.
 
+## Test-only environment variables
+
+Two environment variables exist only so the end-to-end test can scan a loopback server and stay off the network. They are unsupported and must never be used for real scans; the command line prints a stderr note when either is set.
+
+- `WP_AUDIT_TEST_ONLY_ALLOW_HOSTPORT`: a comma-separated list of `host:port` entries that are exempt from the private-address and port guards. It exists because the guard otherwise (correctly) refuses `127.0.0.1`.
+- `WP_AUDIT_TEST_ONLY_OFFLINE=1`: makes the requests to wordpress.org, Wordfence and Google PageSpeed fail, so a test run never reaches them.
+
 ## Adding a check
 
 1. Create `packages/core/src/checks/<group>/<name>.ts` exporting one `check` with `meta` (id, group, title, why in one or two plain sentences, fix steps, effort, `canFix`) and `run(ctx)`. Return findings with evidence, and say "couldn't tell" (never nothing) when the check cannot look.

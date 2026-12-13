@@ -46,7 +46,7 @@ An address without a scheme (`example.com`) is treated as `https://`. The report
 | `--no-speed` | skip the PageSpeed checks; nothing is sent to Google |
 | `--psi-key <key>` | your PageSpeed Insights key. Prefer the `PAGESPEED_API_KEY` variable: command line arguments can be seen by other users of the same machine. The flag wins over the variable |
 | `--vuln-index <file or https address>` | vulnerability index to use (see below) |
-| `--force` | run the WordPress checks even if the address does not look like WordPress |
+| `--force` | run the WordPress checks even if the address does not look like WordPress (the report is then not scored) |
 | `-h`, `--help` / `--version` | help / version |
 
 At most one of `--json`, `--md` and `--html` can be `-`. Report files are written to a temporary file and then renamed into place; a symbolic link at the target path is replaced, not followed.
@@ -63,7 +63,7 @@ At most one of `--json`, `--md` and `--html` can be `-`. Report files are writte
 ### Vulnerability data
 
 1. `--vuln-index <file or https address>`: a vulnerability index built by this project (the published copy arrives with a later release). An https address must stay on https through redirects, and both forms have a size limit.
-2. Otherwise, if `WORDFENCE_API_KEY` is set, the command line downloads the Wordfence Intelligence Production feed with your own key, builds the index and caches it at `$XDG_CACHE_HOME/wp-audit/vuln-index.json` (default `~/.cache/wp-audit/vuln-index.json`) for 24 hours. The cache is written atomically, the file is private to you (mode 0600) and its folder too (0700). A damaged, outdated or oversized cache is ignored and rebuilt. If Wordfence answers 429 (rate limit) or the feed cannot be used, a note is printed and the audit continues without vulnerability data; the report then says "couldn't tell" for that check. It never reports "no vulnerabilities" without data.
+2. Otherwise, if `WORDFENCE_API_KEY` is set, the command line downloads the Wordfence Intelligence Production feed with your own key, builds the index and caches it at `$XDG_CACHE_HOME/wp-audit/vuln-index.json` (default `~/.cache/wp-audit/vuln-index.json`) for 24 hours. The cache is written atomically as a file with mode 0600 in a folder set to 0700 (the folder is tightened to 0700 when this tool creates it or when you own it; a cache folder that is a symbolic link is never used). A cache file or folder that other users can write to is ignored. A damaged, outdated or oversized cache is ignored and rebuilt. If Wordfence answers 429 (rate limit) or the feed cannot be used, a note is printed and the audit continues without vulnerability data; the report then says "couldn't tell" for that check. It never reports "no vulnerabilities" without data.
 3. Otherwise there is no vulnerability data and the report says so.
 
 Your key is sent only to the Wordfence address, as an authorization header. It is never printed, logged, written to the cache or the report, or sent to the audited site or to a `--vuln-index` address.
@@ -76,7 +76,7 @@ The speed checks use the Google PageSpeed Insights API (mobile). With `--psi-key
 
 `score = max(0, 100 - 8 x critical - 3 x warning)`
 
-Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored.
+Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored, even when `--force` runs the checks on it: the report then says "Not scored" and why. When some checks could not run (for example with `--no-speed`, or when the request budget ran out), the score carries a note saying how many items were not checked and are not counted in it.
 
 The score is a rough summary to help you decide what to look at first. It is not a statement that a site is in good shape or in bad shape, and 100 does not mean nothing is wrong: it means none of the checks that could run found anything.
 
@@ -89,6 +89,10 @@ The score is a rough summary to help you decide what to look at first. It is not
 It cannot see backups, database health, who has admin access, whether two-factor sign-in is on, or whether files have been changed. Nothing in the report covers those.
 
 It also cannot tell a version for sure: WordPress, plugin and theme versions are inferred from what the site shows and labelled that way. Plugins that are hidden, combined by an optimiser, or without a readable version are counted as "not checked", never as fine. Speed figures come from one Google lab run (plus public field data when Google has it) and vary from run to run.
+
+### Certificates
+
+Page fetches do NOT check the audited site's TLS certificate (they accept whatever certificate is presented), so a site whose certificate is expired, self-signed or for the wrong name can still be audited. The certificate is inspected separately and read-only by the `security.certificate` check (it connects, reads the certificate and disconnects; nothing is sent), which reports whether it is valid and when it expires. The consequence: content read over a connection whose certificate was not checked could in principle be altered by an attacker on the network between the scanner and the site, so run the scan from a network you trust.
 
 ### "Couldn't tell"
 
