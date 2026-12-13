@@ -60,11 +60,11 @@ export const check: Check = {
     const couldntTell: string[] = [];
     const unchecked = { plugin: [] as string[], theme: [] as string[] };
 
-    const items: { type: 'core' | 'plugin' | 'theme'; slug: string; version?: string; source?: string; confidence?: string }[] = [];
+    const items: { type: 'core' | 'plugin' | 'theme'; slug: string; version?: string; versionSource?: string; confidence?: string }[] = [];
     const core = ctx.detected.core;
-    items.push({ type: 'core', slug: 'wordpress', version: core.version, source: core.source, confidence: core.confidence });
-    for (const p of ctx.detected.plugins) if (!isPlaceholder(p)) items.push({ type: 'plugin', slug: p.slug, version: p.version, source: p.versionSource, confidence: p.confidence });
-    for (const t of ctx.detected.themes) if (!isPlaceholder(t)) items.push({ type: 'theme', slug: t.slug, version: t.version, source: t.versionSource, confidence: t.confidence });
+    items.push({ type: 'core', slug: 'wordpress', version: core.version, versionSource: core.versionSource, confidence: core.confidence });
+    for (const p of ctx.detected.plugins) if (!isPlaceholder(p)) items.push({ type: 'plugin', slug: p.slug, version: p.version, versionSource: p.versionSource, confidence: p.confidence });
+    for (const t of ctx.detected.themes) if (!isPlaceholder(t)) items.push({ type: 'theme', slug: t.slug, version: t.version, versionSource: t.versionSource, confidence: t.confidence });
 
     for (const item of items) {
       if (item.version === undefined) {

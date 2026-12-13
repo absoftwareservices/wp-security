@@ -6,7 +6,7 @@ import type { DetectedItem } from '../types.js';
 
 export interface DetectedVersion {
   version?: string;
-  source?: DetectedItem['versionSource'];
+  versionSource?: DetectedItem['versionSource'];
   confidence?: 'exact' | 'inferred';
   tried: string[];
 }
@@ -71,8 +71,8 @@ export async function detectCoreVersion(deps: {
 }): Promise<DetectedVersion> {
   const { snapshot, fetcher, target, memo } = deps;
   const tried: string[] = [];
-  const hit = (version: string, source: DetectedItem['versionSource'], confidence: 'exact' | 'inferred'): DetectedVersion => ({
-    version, source, confidence, tried,
+  const hit = (version: string, versionSource: DetectedItem['versionSource'], confidence: 'exact' | 'inferred'): DetectedVersion => ({
+    version, versionSource, confidence, tried,
   });
 
   tried.push('generator');

@@ -25,7 +25,7 @@ async function run(head: string, routes: Record<string, object> = {}) {
 describe('detectCoreVersion', () => {
   it('reads the generator meta with no fetches', async () => {
     const { result, calls } = await run('<meta name="generator" content="WordPress 6.4.2">');
-    expect(result).toMatchObject({ version: '6.4.2', source: 'generator', confidence: 'exact' });
+    expect(result).toMatchObject({ version: '6.4.2', versionSource: 'generator', confidence: 'exact' });
     expect(calls).toEqual([]);
   });
 
@@ -33,23 +33,23 @@ describe('detectCoreVersion', () => {
     const { result, calls } = await run('', {
       [`${O}/feed/`]: { body: '<rss><channel><generator>https://wordpress.org/?v=6.3.1</generator></channel></rss>' },
     });
-    expect(result).toMatchObject({ version: '6.3.1', source: 'feed', confidence: 'exact' });
+    expect(result).toMatchObject({ version: '6.3.1', versionSource: 'feed', confidence: 'exact' });
     expect(calls).toEqual([`${O}/feed/`]);
   });
 
   it('falls back to readme.html when the feed is 404', async () => {
     const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'text/html' }, body: REAL_README.replace('6.2.1', '6.2') } });
-    expect(result).toMatchObject({ version: '6.2', source: 'readme', confidence: 'exact' });
+    expect(result).toMatchObject({ version: '6.2', versionSource: 'readme', confidence: 'exact' });
   });
 
   it('falls back to the OPML generator', async () => {
     const { result } = await run('', { [`${O}/wp-links-opml.php`]: { body: '<opml generator="WordPress/6.1"></opml>' } });
-    expect(result).toMatchObject({ version: '6.1', source: 'opml', confidence: 'exact' });
+    expect(result).toMatchObject({ version: '6.1', versionSource: 'opml', confidence: 'exact' });
   });
 
   it('infers from a core asset ?ver= last', async () => {
     const { result } = await run(`<script src="${O}/wp-includes/js/wp-emoji-release.min.js?ver=6.4.2"></script>`);
-    expect(result).toMatchObject({ version: '6.4.2', source: 'asset', confidence: 'inferred' });
+    expect(result).toMatchObject({ version: '6.4.2', versionSource: 'asset', confidence: 'inferred' });
   });
 
   it('reports no version and every source tried', async () => {
@@ -77,7 +77,7 @@ describe('detectCoreVersion', () => {
 
   it('reads an exact version from a realistic readme.html', async () => {
     const { result } = await run('', { [`${O}/readme.html`]: { headers: { 'content-type': 'text/html' }, body: REAL_README } });
-    expect(result).toMatchObject({ version: '6.2.1', source: 'readme', confidence: 'exact' });
+    expect(result).toMatchObject({ version: '6.2.1', versionSource: 'readme', confidence: 'exact' });
   });
 
   it('ignores a soft-404 HTML page that mentions "Version 3"', async () => {

@@ -1,4 +1,4 @@
-import { cleanText, evidenceLine, lookupFailureNote, lookupPlugins, placeholderNote } from '../shared.js';
+import { cleanText, evidenceLine, lookupFailureNote, lookupPlugins, noun, placeholderNote } from '../shared.js';
 import type { Check } from '../types.js';
 
 export const check: Check = {
@@ -35,7 +35,12 @@ export const check: Check = {
           ]
         : [],
     );
-    const couldntTell = [lookupFailureNote(lookups), placeholderNote(ctx.detected.plugins, 'plugin')].filter((s): s is string => s !== undefined);
+    const noDate = lookups.filter(({ entry }) => entry.status === 'open' && entry.lastUpdated === undefined).map(({ ext }) => cleanText(ext.slug, 40));
+    const noDateNote =
+      noDate.length > 0
+        ? evidenceLine(`wordpress.org shows no last-updated date for ${noun(noDate.length, 'plugin')} (${noDate.slice(0, 5).join(', ')}), so ${noDate.length === 1 ? 'it was' : 'they were'} not checked for being abandoned`)
+        : undefined;
+    const couldntTell = [lookupFailureNote(lookups), noDateNote, placeholderNote(ctx.detected.plugins, 'plugin')].filter((s): s is string => s !== undefined);
     return { findings, couldntTell };
   },
 };

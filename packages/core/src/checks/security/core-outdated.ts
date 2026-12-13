@@ -10,7 +10,7 @@ export const check: Check = {
     why: 'Each WordPress release fixes problems found since the last one. Sites that fall behind keep the known ones.',
     fix: [
       'Take a full backup of the files and the database.',
-      'In the WordPress dashboard, open Dashboards, then Updates, and update WordPress.',
+      'In the WordPress dashboard, open Dashboard, then Updates, and update WordPress.',
       'Open the site afterwards and check the pages that matter most.',
     ],
     effort: 'about 30 minutes',
@@ -33,14 +33,19 @@ export const check: Check = {
       };
     }
     if (c !== -1) return { findings: [] };
+    // A version guessed from asset ?ver= values can be a cache-buster: it only supports "may be out of date".
+    const inferred = core.confidence === 'inferred';
     return {
       findings: [
         {
-          severity: 'warning',
-          title: `WordPress ${cleanText(core.version, 40)} is older than the latest release (${cleanText(latest, 40)})`,
+          severity: inferred ? 'info' : 'warning',
+          title: inferred
+            ? `WordPress may be out of date (a version of ${cleanText(core.version, 40)} was inferred; the latest release is ${cleanText(latest, 40)})`
+            : `WordPress ${cleanText(core.version, 40)} is older than the latest release (${cleanText(latest, 40)})`,
           evidence: [
             evidenceLine(`Detected WordPress ${cleanText(core.version, 40)} (${describeVersionSource(core)}).`),
             evidenceLine(`Latest release on wordpress.org: ${cleanText(latest, 40)}.`),
+            ...(inferred ? ['The version was only inferred from page assets (low confidence) and may not be the installed one, so this is rated info, not a warning.'] : []),
           ],
         },
       ],

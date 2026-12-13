@@ -4,11 +4,20 @@ import { mapLimit } from '../util/map-limit.js';
 import type { CheckContext } from './types.js';
 import { siteUrl } from '../target.js';
 import { FetchError, type FetchResult } from '../net/safe-fetcher.js';
+import { INVISIBLE } from '../render/sanitize.js';
 import { PageSpeedError, type PageSpeedSummary } from '../data/pagespeed.js';
 
 /** Text that came from the scanned site or a feed is data: control characters become spaces and the length is capped. */
 export function cleanText(s: unknown, max = 100): string {
-  const t = String(s)
+  let str: string;
+  try {
+    str = String(s);
+  } catch {
+    str = ''; // a null-prototype object or a throwing toString: nothing usable
+  }
+  const t = str
+    // Bidi overrides/isolates and zero-width characters must not reach the JSON Report (same set the renderers strip).
+    .replace(INVISIBLE, '')
     // Lone surrogates (unpaired halves of an astral character) are dropped; whole pairs are kept.
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
