@@ -249,6 +249,29 @@ describe('PageSpeed unavailable', () => {
   });
 });
 
+describe('long hostile audit titles keep the list within budget', () => {
+  const hostile = (n: number, idp: string) =>
+    Array.from({ length: n }, (_, i) => ({ id: `${idp}-${i}`, title: `\u001b[31mA very long audit title ${i} \u0000` + 'word '.repeat(80), savingsBytes: (900 - i) * KB }));
+  it.each([
+    ['speed.images', 'uses-optimized-image'],
+    ['speed.caching-headers', 'uses-long-cache-ttl'],
+  ])('%s: <=300 chars, headline and overlap clause intact, ends with the right "N more"', async (id, idp) => {
+    const { ctx } = await ctxWith(makeSummary({ opportunities: hostile(7, idp) }));
+    const lines = (await byId(id).run(ctx)).findings[0]!.evidence;
+    const head = lines[0]!;
+    expect(head).toMatch(/^the largest single audit saves .*; related audits overlap and should not be added together$/);
+    expect(head).toMatch(/lab test/);
+    const list = lines[1]!;
+    for (const l of lines) {
+      expect(l.length).toBeLessThanOrEqual(300);
+      expect(l).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    }
+    const shown = list.split('; ').filter((x) => !/^\d+ more$/.test(x)).length;
+    expect(shown).toBeGreaterThanOrEqual(1);
+    expect(list).toMatch(new RegExp(`; ${7 - shown} more$`));
+  });
+});
+
 describe('speed.caching-headers evidence', () => {
   it('lists each audit separately, says they overlap, and does not assert a cause', async () => {
     const { ctx } = await ctxWith(makeSummary({ opportunities: [opp('uses-long-cache-ttl', { savingsBytes: 300 * KB }), opp('cache-insight', { savingsBytes: 250 * KB })] }));

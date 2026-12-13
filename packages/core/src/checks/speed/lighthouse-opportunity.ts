@@ -1,4 +1,4 @@
-import { cleanText, evidenceLine, fmtBytes, getPageSpeed, LAB_NOTE, MAX_BYTES, MAX_MS, validMetric } from '../shared.js';
+import { cleanText, evidenceLine, MAX_EVIDENCE, fmtBytes, getPageSpeed, LAB_NOTE, MAX_BYTES, MAX_MS, validMetric } from '../shared.js';
 import type { Check, CheckMeta } from '../types.js';
 
 /**
@@ -35,13 +35,26 @@ export function lighthouseOpportunityCheck(opts: {
         opts.warningAt !== undefined && largest >= opts.warningAt ? 'warning' : opts.infoAt !== undefined && largest >= opts.infoAt ? 'info' : undefined;
       if (!severity) return { findings: [] };
       hits.sort((a, b) => b.amount - a.amount);
-      const names = hits.slice(0, 3).map((h) => `${h.title} (${fmt(h.amount)})`).join('; ');
-      const more = hits.length > 3 ? `; ${hits.length - 3} more` : '';
-      return {
-        findings: [
-          { severity, evidence: [evidenceLine(`the largest single audit saves ${fmt(largest)} ${LAB_NOTE}; related audits overlap and should not be added together (${names}${more})`)] },
-        ],
-      };
+      // Headline and overlap clause come first, on their own line, so the cap can never cut them.
+      const headline = evidenceLine(
+        `the largest single audit saves ${fmt(largest)} ${LAB_NOTE}; related audits overlap and should not be added together`,
+      );
+      // Per-audit list: short titles, whole items only, and room always kept for the "N more" suffix.
+      const prefix = 'audits: ';
+      const items = hits.map((h) => `${cleanText(h.title, 40)} (${fmt(h.amount)})`);
+      let auditList = prefix;
+      let shown = 0;
+      for (const item of items) {
+        const next = shown === 0 ? `${auditList}${item}` : `${auditList}; ${item}`;
+        const rest = items.length - shown - 1;
+        const reserve = rest > 0 ? `; ${rest} more`.length : 0;
+        if (next.length + reserve > MAX_EVIDENCE) break;
+        auditList = next;
+        shown++;
+      }
+      if (shown === 0) auditList = `${prefix}${items.length} found`;
+      else if (shown < items.length) auditList += `; ${items.length - shown} more`;
+      return { findings: [{ severity, evidence: [headline, evidenceLine(auditList)] }] };
     },
   };
 }
