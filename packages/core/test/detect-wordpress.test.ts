@@ -24,6 +24,27 @@ describe('detectWordPress', () => {
     expect(d.signals.length).toBeGreaterThan(0);
   });
 
+  it('records the matched value as evidence', async () => {
+    const d = await detect('<meta name="generator" content="WordPress 6.8.1">');
+    expect(d.signals[0]).toContain('WordPress 6.8.1');
+  });
+
+  it('caps evidence at 300 characters', async () => {
+    const d = await detect(`<meta name="generator" content="WordPress ${'9'.repeat(1000)}">`);
+    expect(d.signals[0]!.length).toBeLessThan(340);
+  });
+
+  it('ignores anchors and cross-origin images pointing at wp-content', async () => {
+    const d = await detect(
+      '<a href="https://other.example/wp-content/uploads/x.pdf">x</a><img src="https://other.example/wp-content/uploads/y.png"><script src="https://cdn.shopify.com/a.js"></script>',
+    );
+    expect(d.detected).toBe(false);
+  });
+
+  it('counts a same-host image under wp-content', async () => {
+    expect((await detect('<img src="/wp-content/uploads/y.png">')).detected).toBe(true);
+  });
+
   it.each([
     ['a Shopify page', '<html><head><script src="https://cdn.shopify.com/s/a.js"></script></head></html>'],
     ['text mentioning WordPress', '<html><body><p>We migrated from WordPress last year.</p></body></html>'],
