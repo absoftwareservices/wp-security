@@ -51,7 +51,8 @@ export const check: Check = {
       } catch {
         return { findings: [], couldntTell: [evidenceLine(`the answer from ${cleanText(other, 80)} could not be read`)] };
       }
-      if (res.redirects.length === 0 && landedOn === other) {
+      // Where each host LANDED is what matters: a same-host hop (http to https, trailing slash) does not make them one site.
+      if (landedOn === other) {
         return {
           findings: [{ severity: 'warning', evidence: [evidenceLine(`both ${cleanText(host, 80)} and ${cleanText(other, 80)} answer HTTP 200 with no redirect between them`)] }],
         };

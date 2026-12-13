@@ -10,6 +10,7 @@ import { evaluateRobots, parseRobots } from '../../src/checks/search/robots-rule
 import { makeContext } from '../helpers/context.js';
 import { stubFetcher } from '../helpers/stub-fetcher.js';
 import { FetchError, type FetchResult } from '../../src/net/safe-fetcher.js';
+import { createMemo } from '../../src/memo.js';
 import { normalizeTarget } from '../../src/target.js';
 import type { CheckContext } from '../../src/checks/types.js';
 
@@ -132,10 +133,30 @@ describe('search.noindex', () => {
     ['X-Robots-Tag for another bot', { site: { headers: { 'x-robots-tag': 'otherbot: noindex' } } }],
     ['X-Robots-Tag nofollow only', { site: { headers: { 'x-robots-tag': 'nofollow' } } }],
     ['catch-all HTML at robots.txt', { routes: { [ROBOTS]: html('<html>User-agent: *\nDisallow: /</html>') } }],
-    ['googlebot allowed while * blocked', { routes: { [ROBOTS]: text('User-agent: *\nDisallow: /\n\nUser-agent: Googlebot\nAllow: /\n') } }],
   ])('%s -> nothing', async (_n, over) => {
     const out = await noindex.run(await makeContext(over));
     expect(out.findings).toEqual([]);
+  });
+  it('quotes the actual matching rule', async () => {
+    const out = await noindex.run(await makeContext({ routes: { [ROBOTS]: text('User-agent: *\nDisallow: /*\n') } }));
+    expect(out.findings[0]!.evidence.join(' ')).toContain('Disallow: /*');
+    expect(out.findings[0]!.evidence.join(' ')).toMatch(/all crawlers/);
+    const g = await noindex.run(await makeContext({ routes: { [ROBOTS]: text('User-agent: Googlebot\nDisallow: /\nAllow: /x\n') } }));
+    expect(g.findings[0]!.evidence.join(' ')).toContain('Disallow: /');
+    expect(g.findings[0]!.evidence.join(' ')).toMatch(/Googlebot/);
+  });
+  it('* blocks but Googlebot allowed: unscored info, rule quoted, Googlebot interpretation stated', async () => {
+    const out = await noindex.run(await makeContext({ routes: { [ROBOTS]: text('User-agent: *\nDisallow: /\n\nUser-agent: Googlebot\nAllow: /\n') } }));
+    expect(sev(out)).toEqual(['info']);
+    const ev = out.findings[0]!.evidence.join(' ');
+    expect(ev).toMatch(/other crawlers/);
+    expect(ev).toMatch(/Bing/);
+    expect(ev).toContain('Disallow: /');
+    expect(ev).toMatch(/Googlebot/);
+  });
+  it('* blocks, Googlebot allowed, and meta noindex: critical plus the info note', async () => {
+    const out = await noindex.run(await makeContext({ site: { robotsMeta: 'noindex' }, routes: { [ROBOTS]: text('User-agent: *\nDisallow: /\n\nUser-agent: Googlebot\nAllow: /\n') } }));
+    expect(sev(out).sort()).toEqual(['critical', 'info']);
   });
   it('subdirectory install: Allow for /blog/ keeps it indexable', async () => {
     const { ctx } = await atTarget('https://x.com/blog/', { 'https://x.com/robots.txt': text('User-agent: *\nDisallow: /\nAllow: /blog/\n') });
@@ -164,6 +185,11 @@ describe('search.robots', () => {
     const out = await robots.run(await makeContext());
     expect(out.findings).toEqual([]);
     expect(out.couldntTell ?? []).toEqual([]);
+  });
+  it.each([['empty file', ''], ['comments only', '# nothing here\n# really\n']])('%s is a valid allow-all file', async (_n, body) => {
+    const ctx = await makeContext({ routes: { [ROBOTS]: text(body) } });
+    expect((await robots.run(ctx)).findings).toEqual([]);
+    expect((await noindex.run(ctx)).findings).toEqual([]);
   });
   it.each([
     ['404', { status: 404 }],
@@ -205,6 +231,17 @@ describe('search.sitemap', () => {
     const calls = (ctx.fetcher as ReturnType<typeof stubFetcher>).calls;
     expect(calls).toContain(`${O}/custom.xml`);
     expect(calls.filter((u) => /sitemap/i.test(u))).toEqual([]);
+  });
+  it.each([
+    ['application/gzip', true],
+    ['application/x-gzip', true],
+    ['application/octet-stream', true],
+    ['application/json', false],
+    ['text/html', false],
+  ])('listed .xml.gz with %s', async (type, ok) => {
+    const ctx = await makeContext({ routes: { ...R(`Sitemap: ${O}/s.xml.gz`), [`${O}/s.xml.gz`]: { status: 200, body: 'xx', headers: { 'content-type': type } } } });
+    const out = await sitemap.run(ctx);
+    expect(sev(out)).toEqual(ok ? [] : ['warning']);
   });
   it('<sitemapindex> counts', async () => {
     const ctx = await makeContext({ routes: { ...R(`Sitemap: ${O}/idx.xml`), [`${O}/idx.xml`]: xml('<sitemapindex xmlns="x"></sitemapindex>') } });
@@ -362,6 +399,10 @@ describe('search.redirect-consistency', () => {
     const out = await redirectConsistency.run(await makeContext({ routes: { 'https://www.example.test/': home() } }));
     expect(sev(out)).toEqual(['warning']);
   });
+  it('a harmless same-host hop does not hide a real duplicate', async () => {
+    const out = await redirectConsistency.run(await makeContext({ routes: { 'https://www.example.test/': { ...home(), redirects: ['https://www.example.test/'], finalUrl: 'https://www.example.test/' } } }));
+    expect(sev(out)).toEqual(['warning']);
+  });
   it('www target: bare host answering 200 -> warning', async () => {
     const base = await makeContext();
     const f = stubFetcher({ 'https://example.test/': home() });
@@ -432,12 +473,32 @@ describe('search.not-found-status', () => {
     expect(out.couldntTell?.length).toBe(1);
     expect((ctx.fetcher as ReturnType<typeof stubFetcher>).calls).not.toContain(NF);
   });
-  it.each([['timeout', new FetchError('timeout', 'x')], ['429', { status: 429 }], ['redirect to home', { status: 200, redirects: [`${O}/`], finalUrl: `${O}/` }]])(
-    '%s: couldn\'t tell',
-    async (_n, r) => {
-      const out = await notFoundStatus.run(await makeContext({ routes: { [NF]: r } }));
-      expect(out.findings).toEqual([]);
-      expect(out.couldntTell?.length).toBe(1);
-    },
-  );
+  it.each([['404', 404], ['410', 410]])('%s is clean', async (_n, status) => {
+    const out = await notFoundStatus.run(await makeContext({ routes: { [NF]: { status } } }));
+    expect(out.findings).toEqual([]);
+    expect(out.couldntTell ?? []).toEqual([]);
+  });
+  it.each([
+    ['timeout', new FetchError('timeout', 'x')],
+    ['401', { status: 401 }],
+    ['403', { status: 403 }],
+    ['500', { status: 500 }],
+    ['429', { status: 429 }],
+    ['400', { status: 400 }],
+    ['301 to same origin', { status: 200, redirects: [`${O}/`], finalUrl: `${O}/` }],
+  ])('%s: couldn\'t tell', async (_n, r) => {
+    const out = await notFoundStatus.run(await makeContext({ routes: { [NF]: r } }));
+    expect(out.findings).toEqual([]);
+    expect(out.couldntTell?.length).toBe(1);
+  });
+  it('budget exhausted: couldn\'t tell', async () => {
+    const base = await makeContext();
+    const out = await notFoundStatus.run({ ...base, memo: createMemo(), fetcher: stubFetcher({}, { budget: 0 }) });
+    expect(out.couldntTell?.length).toBe(1);
+  });
+  it('subdirectory install: evidence shows the path actually requested', async () => {
+    const { ctx } = await atTarget('https://x.com/blog/', { [`https://x.com/blog/${NOT_FOUND_PATH}`]: html() });
+    const out = await notFoundStatus.run(ctx);
+    expect(out.findings[0]!.evidence.join(' ')).toContain(`/blog/${NOT_FOUND_PATH}`);
+  });
 });

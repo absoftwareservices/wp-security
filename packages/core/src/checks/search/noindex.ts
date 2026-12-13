@@ -1,6 +1,6 @@
 import { cleanText, evidenceLine, getRobots, snapshotBlockNote, snapshotHeader } from '../shared.js';
-import { classifyRobots, evaluateRobots } from './robots-rules.js';
-import type { Check } from '../types.js';
+import { classifyRobots, matchRobots } from './robots-rules.js';
+import type { Check, FindingDraft } from '../types.js';
 
 const GOOGLE_NAMES = new Set(['googlebot', 'google', '*']);
 const NOT_AGENTS = new Set(['unavailable_after', 'max-snippet', 'max-image-preview', 'max-video-preview', 'indexifembedded']);
@@ -55,20 +55,34 @@ export const check: Check = {
       evidence.push(evidenceLine(`the home page is sent with the header X-Robots-Tag: ${cleanText(tag, 120)}`));
     }
 
+    const extra: FindingDraft[] = [];
     const answer = await getRobots(ctx);
     const { state, parsed } = classifyRobots(answer);
     if (state === 'file') {
       const path = ctx.target.url.pathname;
-      const star = evaluateRobots(parsed, path, '*');
-      const google = evaluateRobots(parsed, path, 'googlebot');
+      const star = matchRobots(parsed, path, '*');
+      const google = matchRobots(parsed, path, 'googlebot');
       const hasGoogleGroup = parsed.groups.some((g) => g.agents.includes('googlebot'));
-      // A Googlebot-specific group replaces the "*" group for Google, so "*" alone does not decide.
-      if (hasGoogleGroup ? google === 'blocked' : star === 'blocked') {
-        const who = hasGoogleGroup ? 'Googlebot' : 'all crawlers (User-agent: *)';
-        evidence.push(evidenceLine(`robots.txt blocks ${who} from ${cleanText(path, 80)} (Disallow: /)`));
+      const shownPath = cleanText(path, 80);
+      // A Googlebot-specific group replaces the "*" group for Google, so "*" alone does not decide for Google.
+      if (hasGoogleGroup && google.verdict === 'blocked') {
+        evidence.push(evidenceLine(`robots.txt has a Googlebot-specific group, which Google follows instead of "User-agent: *"; it blocks ${shownPath} (${cleanText(google.rule, 120)})`));
+      } else if (!hasGoogleGroup && star.verdict === 'blocked') {
+        evidence.push(evidenceLine(`robots.txt blocks all crawlers (User-agent: *) from ${shownPath} (${cleanText(star.rule, 120)})`));
+      } else if (hasGoogleGroup && star.verdict === 'blocked') {
+        extra.push({
+          severity: 'info',
+          subject: 'other-crawlers',
+          title: 'robots.txt blocks all other crawlers but allows Googlebot',
+          evidence: [
+            evidenceLine(`robots.txt blocks all other crawlers (e.g. Bing) from ${shownPath} (${cleanText(star.rule, 120)} under User-agent: *) but allows Googlebot`),
+            evidenceLine('Google follows only its own Googlebot group when there is one, so Googlebot is judged by that group; other crawlers use the "*" group'),
+          ],
+        });
       }
     }
-    if (evidence.length > 0) return { findings: [{ severity: 'critical', evidence }] };
+    const findings: FindingDraft[] = evidence.length > 0 ? [{ severity: 'critical', evidence }, ...extra] : extra;
+    if (findings.length > 0) return { findings };
     if (state === 'unknown') {
       return { findings: [], couldntTell: [evidenceLine('robots.txt could not be read, so whether it blocks search engines is unknown (the home page itself has no noindex)')] };
     }

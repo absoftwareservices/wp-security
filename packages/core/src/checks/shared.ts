@@ -202,7 +202,7 @@ export function getRobots(ctx: CheckContext): Promise<RobotsAnswer> {
 /** A made-up path inside the install folder that no real page should have. */
 export const NOT_FOUND_PATH = 'wp-audit-not-found-probe-7f3a9c';
 
-/** Status for a path that should not exist (memo key 'not-found'). 0 = no usable answer (failure, 429, 5xx, redirect, budget). */
+/** Status for a path that should not exist (memo key 'not-found'). 0 = no usable answer (failure, 429, 5xx, redirect, budget). Callers treat only 404/410 as clean. */
 export function getNotFound(ctx: CheckContext): Promise<{ status: number }> {
   return ctx.memo<{ status: number }>('not-found', async () => {
     const r = await probeUrl(ctx, siteUrl(ctx.target, NOT_FOUND_PATH).href, 4096, { allowRedirect: true });

@@ -85,23 +85,34 @@ function matches(pattern: string, path: string): boolean {
   return true;
 }
 
+export interface RobotsMatch {
+  verdict: 'allowed' | 'blocked';
+  /** The deciding rule as written ("Disallow: /blog/"), when a rule matched. */
+  rule?: string;
+}
+
 /**
  * Whether `path` is crawlable for the bot: the group naming that bot ('googlebot') is used when there is one,
  * else the `*` group (groups with the same name merge). The longest matching pattern wins and Allow wins a tie.
- * No applicable group: allowed.
+ * No applicable group or rule: allowed.
  */
-export function evaluateRobots(robots: ParsedRobots, path: string, bot: 'googlebot' | '*'): 'allowed' | 'blocked' {
+export function matchRobots(robots: ParsedRobots, path: string, bot: 'googlebot' | '*'): RobotsMatch {
   const named = robots.groups.filter((g) => g.agents.includes(bot));
   const applicable = bot === 'googlebot' && named.length === 0 ? robots.groups.filter((g) => g.agents.includes('*')) : named;
-  let best: { len: number; allow: boolean } | undefined;
+  let best: { len: number; rule: RobotsRule } | undefined;
   for (const g of applicable) {
     for (const r of g.rules) {
       if (!matches(r.pattern, path)) continue;
       const len = r.pattern.length;
-      if (!best || len > best.len || (len === best.len && r.allow && !best.allow)) best = { len, allow: r.allow };
+      if (!best || len > best.len || (len === best.len && r.allow && !best.rule.allow)) best = { len, rule: r };
     }
   }
-  return best && !best.allow ? 'blocked' : 'allowed';
+  if (!best) return { verdict: 'allowed' };
+  return { verdict: best.rule.allow ? 'allowed' : 'blocked', rule: `${best.rule.allow ? 'Allow' : 'Disallow'}: ${best.rule.pattern}` };
+}
+
+export function evaluateRobots(robots: ParsedRobots, path: string, bot: 'googlebot' | '*'): 'allowed' | 'blocked' {
+  return matchRobots(robots, path, bot).verdict;
 }
 
 export type RobotsState = 'file' | 'missing' | 'unknown';
@@ -118,6 +129,10 @@ export function classifyRobots(a: { status: number; body: string }): { state: Ro
   const head = a.body.slice(0, 2000).trimStart().toLowerCase();
   if (/^<(?:!doctype|html|head|body|\?xml|\w+[\s>])/.test(head)) return { state: 'missing', parsed: empty };
   const parsed = parseRobots(a.body);
-  if (!parsed.hasDirectives) return { state: 'missing', parsed: empty };
+  if (!parsed.hasDirectives) {
+    // An empty or comments-only file is a valid robots.txt that allows everything; other text is not a robots file.
+    const bare = a.body.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/).map((l) => l.replace(/#.*/, '').trim()).join('');
+    return bare === '' ? { state: 'file', parsed: empty } : { state: 'missing', parsed: empty };
+  }
   return { state: 'file', parsed };
 }

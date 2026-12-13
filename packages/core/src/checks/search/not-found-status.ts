@@ -1,4 +1,5 @@
-import { evidenceLine, getNotFound, NOT_FOUND_PATH, snapshotBlockNote } from '../shared.js';
+import { siteUrl } from '../../target.js';
+import { cleanText, evidenceLine, getNotFound, NOT_FOUND_PATH, snapshotBlockNote } from '../shared.js';
 import type { Check } from '../types.js';
 
 export const check: Check = {
@@ -19,12 +20,15 @@ export const check: Check = {
     const blockNote = snapshotBlockNote(ctx);
     if (blockNote) return { findings: [], couldntTell: [blockNote] };
     const { status } = await getNotFound(ctx);
-    if (status === 0) {
-      return { findings: [], couldntTell: ['a made-up page address could not be tested (the request failed, was rate-limited or redirected, or the request budget ran out)'] };
+    if (status === 404 || status === 410) return { findings: [] };
+    const path = cleanText(siteUrl(ctx.target, NOT_FOUND_PATH).pathname, 120);
+    if (status === 200) {
+      return { findings: [{ severity: 'warning', evidence: [evidenceLine(`${path} does not exist but answered HTTP 200 instead of 404`)] }] };
     }
-    if (status !== 200) return { findings: [] };
-    return {
-      findings: [{ severity: 'warning', evidence: [evidenceLine(`/${NOT_FOUND_PATH} does not exist but answered HTTP 200 instead of 404`)] }],
-    };
+    const why =
+      status === 0
+        ? 'the request failed, was rate-limited or redirected, or the request budget ran out'
+        : `it answered HTTP ${status}, which may be a firewall or login wall rather than the site's own not-found page`;
+    return { findings: [], couldntTell: [evidenceLine(`a made-up page address (${path}) could not be tested (${why})`)] };
   },
 };

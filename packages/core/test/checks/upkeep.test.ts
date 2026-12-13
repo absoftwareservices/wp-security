@@ -24,6 +24,11 @@ describe('upkeep.copyright-year (now = 2026-12-12)', () => {
     ['(c) form', '(c) 2020 Someone', 'info'],
     ['no copyright text', 'Powered by WordPress', undefined],
     ['year without a copyright mark', 'Founded in 2001', undefined],
+    ['"to" range', '© 2019 to 2026', undefined],
+    ['comma list', '© 2019, 2020, 2026', undefined],
+    ['em dash range', '© 2019—2026', undefined],
+    ['en dash range stale', '© 2010–2012', 'info'],
+    ['digits run on', '© 20241234', undefined],
   ])('%s', async (_n, footer, expected) => {
     const out = await copyrightYear.run(await makeContext({ site: { footer } }));
     expect(sev(out)).toEqual(expected ? [expected] : []);
@@ -63,12 +68,22 @@ describe('upkeep.recent-posts (now = 2026-12-12)', () => {
     ['exactly 12 months ago', 'Sat, 12 Dec 2025 00:00:00 +0000', undefined],
     ['12 months and a day ago', 'Thu, 11 Dec 2025 00:00:00 +0000', 'info'],
     ['years ago', 'Mon, 01 Jan 2018 00:00:00 +0000', 'info'],
-    ['future dated', 'Fri, 01 Jan 2027 00:00:00 +0000', undefined],
+    ['two days ahead is tolerated', 'Mon, 14 Dec 2026 00:00:00 +0000', undefined],
   ])('feed: %s', async (_n, date, expected) => {
     const out = await recentPosts.run(await makeContext({ routes: { [`${O}/feed/`]: feed(date) } }));
     expect(sev(out)).toEqual(expected ? [expected] : []);
     expect(out.couldntTell ?? []).toEqual([]);
   });
+  it.each([['far future', 'Fri, 01 Jan 2099 00:00:00 +0000'], ['three days ahead', 'Tue, 15 Dec 2026 12:00:00 +0000']])(
+    'feed date %s is ignored: couldn\'t tell, never hides a stale site',
+    async (_n, date) => {
+      const out = await recentPosts.run(await makeContext({ routes: { [`${O}/feed/`]: feed(date, 'Mon, 01 Jan 2018 00:00:00 +0000') } }));
+      expect(sev(out)).toEqual(['info']);
+      const only = await recentPosts.run(await makeContext({ routes: { [`${O}/feed/`]: feed(date) } }));
+      expect(only.findings).toEqual([]);
+      expect(only.couldntTell?.length).toBe(1);
+    },
+  );
   it('takes the newest item, not the first', async () => {
     const out = await recentPosts.run(await makeContext({ routes: { [`${O}/feed/`]: feed('Mon, 01 Jan 2018 00:00:00 +0000', 'Tue, 03 Nov 2026 10:00:00 +0000') } }));
     expect(out.findings).toEqual([]);

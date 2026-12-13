@@ -18,7 +18,10 @@ function checkSitemap(ctx: CheckContext, url: string): Promise<Verdict> {
     if (r.kind === 'absent' || r.res.status !== 200) return 'absent';
     const type = r.res.contentType.toLowerCase();
     if (type.includes('html')) return 'absent';
-    if (/\.gz$/i.test(new URL(url).pathname) && !type.includes('text')) return 'ok';
+    if (/\.gz$/i.test(new URL(url).pathname)) {
+      // Compressed sitemaps cannot be read here: accept only content types a gzip file or XML is served with.
+      return /gzip|xml|octet-stream/.test(type) ? 'ok' : 'absent';
+    }
     return SIGNATURE.test(r.res.body.slice(0, SITEMAP_BYTES)) ? 'ok' : 'absent';
   });
 }

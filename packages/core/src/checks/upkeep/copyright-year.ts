@@ -2,7 +2,9 @@ import { evidenceLine, snapshotBlockNote } from '../shared.js';
 import type { Check } from '../types.js';
 
 const MAX_TEXT = 5_000;
-const COPYRIGHT = /(?:©|&copy;|\(c\)|copyright)[^0-9]{0,40}((?:19|20)\d{2})(?:\s*[-–—,]\s*((?:19|20)\d{2}))?/gi;
+const YEAR = '(?:19|20)\\d{2}(?!\\d)';
+// A mark, then a year followed by any number of "- / en dash / em dash / comma / to / and / &" separated years.
+const COPYRIGHT = new RegExp(`(?:©|&copy;|\\(c\\)|copyright)[^0-9]{0,40}(${YEAR}(?:\\s*(?:[-–—,&]|to|and)\\s*${YEAR})*)`, 'gi');
 
 export const check: Check = {
   meta: {
@@ -26,8 +28,7 @@ export const check: Check = {
     $('footer, [role="contentinfo"], [class*="copyright" i], [id*="copyright" i]').each((_i, el) => {
       const text = $(el).clone().find('script, style, noscript').remove().end().text().replace(/\s+/g, ' ').slice(0, MAX_TEXT);
       for (const m of text.matchAll(COPYRIGHT)) {
-        years.push(Number(m[1]));
-        if (m[2]) years.push(Number(m[2]));
+        for (const y of m[1]!.match(/(?:19|20)\d{2}/g) ?? []) years.push(Number(y));
       }
     });
     if (years.length === 0) return { findings: [] };

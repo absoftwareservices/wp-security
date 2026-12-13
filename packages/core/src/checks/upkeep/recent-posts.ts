@@ -3,13 +3,16 @@ import { siteUrl } from '../../target.js';
 import { evidenceLine, probeUrl, snapshotBlockNote } from '../shared.js';
 import type { Check, CheckContext } from '../types.js';
 
+const FUTURE_SLACK_MS = 2 * 86_400_000;
+
 /** Newest parseable date among feed items (RSS pubDate, Atom updated/published). Dates are data: unparseable ones are skipped. */
-function newestFromFeed(feed: string): Date | undefined {
+/** Dates more than 2 days after `now` are ignored: a hostile or broken feed must not hide a stale site. */
+function newestFromFeed(feed: string, now: Date): Date | undefined {
   if (!/<(?:rss|feed|channel)[\s>]/i.test(feed.slice(0, 2000))) return undefined; // not a feed (catch-all HTML)
   let newest: Date | undefined;
   for (const m of feed.matchAll(/<(?:pubDate|published|updated)>\s*([^<]{1,60}?)\s*<\/(?:pubDate|published|updated)>/gi)) {
     const t = Date.parse(m[1]!);
-    if (Number.isFinite(t) && (!newest || t > newest.getTime())) newest = new Date(t);
+    if (Number.isFinite(t) && t <= now.getTime() + FUTURE_SLACK_MS && (!newest || t > newest.getTime())) newest = new Date(t);
   }
   return newest;
 }
@@ -25,7 +28,7 @@ function restPostDate(ctx: CheckContext): Promise<Date | undefined> {
       const date = Array.isArray(data) && typeof data[0] === 'object' && data[0] !== null ? (data[0] as { date?: unknown }).date : undefined;
       if (typeof date !== 'string' || date.length > 40) return undefined;
       const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(date) ? date : `${date}Z`);
-      return Number.isFinite(t) ? new Date(t) : undefined;
+      return Number.isFinite(t) && t <= ctx.now.getTime() + FUTURE_SLACK_MS ? new Date(t) : undefined;
     } catch {
       return undefined;
     }
@@ -50,7 +53,7 @@ export const check: Check = {
     const blockNote = snapshotBlockNote(ctx);
     if (blockNote) return { findings: [], couldntTell: [blockNote] };
     const feed = await ctx.memo('feed', () => fetchFeedText(ctx.fetcher, ctx.target));
-    const newest = (feed ? newestFromFeed(feed) : undefined) ?? (await restPostDate(ctx));
+    const newest = (feed ? newestFromFeed(feed, ctx.now) : undefined) ?? (await restPostDate(ctx));
     if (!newest) {
       return { findings: [], couldntTell: ['the date of the newest post could not be read from the feed or the WordPress API'] };
     }
