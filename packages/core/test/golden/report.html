@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>WordPress audit report: https://example.test/</title>
+<style>
+:root{color-scheme:light}
+body{font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1a1a1a;background:#fff;margin:0}
+main{max-width:52rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+h1,h2,h3{line-height:1.25}
+h2{margin-top:2rem;border-bottom:1px solid #767676;padding-bottom:.25rem}
+dl.meta{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem}
+dl.meta dt{font-weight:600}dl.meta dd{margin:0}
+.score{font-size:2rem;font-weight:700;margin:.5rem 0}
+article{border:1px solid #767676;border-left-width:.5rem;border-radius:.25rem;padding:.5rem 1rem;margin:1rem 0}
+article.critical{border-left-color:#9b1c1c}article.warning{border-left-color:#8a5a00}article.info{border-left-color:#1d4e89}
+.sev{display:inline-block;font-weight:700;border:1px solid currentColor;border-radius:.25rem;padding:0 .4rem;margin-right:.5rem;font-size:.875rem;text-transform:uppercase}
+.sev.critical{color:#9b1c1c}.sev.warning{color:#7a4f00}.sev.info{color:#1d4e89}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #767676;padding:.25rem .5rem;text-align:left;vertical-align:top}
+th{background:#f0f0f0}
+a{color:#0b4fa8}
+code,.val{overflow-wrap:anywhere;word-break:break-word}
+li,p,td,th{overflow-wrap:anywhere}
+.note{background:#f6f6f6;border:1px solid #767676;padding:.5rem 1rem;border-radius:.25rem}
+@media print{a{color:inherit}article{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<h1>WordPress audit report</h1>
+<dl class="meta">
+<dt>Target</dt><dd class="val">https://example.test/</dd>
+<dt>Final address</dt><dd class="val">https://www.example.test/</dd>
+<dt>Scanned</dt><dd>2026-12-12T09:30:00.000Z</dd>
+<dt>Tool</dt><dd>wp-audit 0.1.0</dd>
+</dl>
+<section aria-labelledby="score-h"><h2 id="score-h">Score</h2>
+<p class="score">58/100</p>
+<p>1 critical, 2 warning, 0 info</p>
+<ul>
+<li>Made 23 requests to the site.</li>
+</ul>
+</section>
+<section aria-labelledby="g-security"><h2 id="g-security">Security (2)</h2>
+<article class="critical">
+<h3><span class="sev critical">Critical</span> A WordPress component has a known security hole</h3>
+<p><strong>Evidence</strong></p>
+<ul>
+<li><code>plugin example-forms 2.1 (version read from an asset URL; inferred)</code></li>
+<li><code>Wordfence record: Example Forms &lt;= 2.1 - Cross-Site Scripting; fixed in 2.2</code></li>
+</ul>
+<p><strong>Why it matters:</strong> Wordfence has published a security problem that affects the version this site appears to run.</p>
+<p><strong>How to fix</strong></p>
+<ol>
+<li>Take a full backup.</li>
+<li>Update the plugin to the fixed version.</li>
+</ol>
+<p><strong>Effort:</strong> about 1 hour</p>
+<p><strong>References</strong></p>
+<ul>
+<li><a href="https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000" rel="noopener noreferrer nofollow">Wordfence: Example Forms &lt;= 2.1 - Cross-Site Scripting</a></li>
+</ul>
+</article>
+<article class="warning">
+<h3><span class="sev warning">Warning</span> XML-RPC is switched on</h3>
+<p><strong>Evidence</strong></p>
+<ul>
+<li><code>/xmlrpc.php answers: XML-RPC server accepts POST requests only</code></li>
+</ul>
+<p><strong>Why it matters:</strong> The old remote-publishing door is open, and attackers try it for password guessing.</p>
+<p><strong>How to fix</strong></p>
+<ol>
+<li>Disable XML-RPC unless an app needs it.</li>
+</ol>
+<p><strong>Effort:</strong> about 15 minutes</p>
+</article>
+</section>
+<section aria-labelledby="g-search"><h2 id="g-search">Search visibility (1)</h2>
+<article class="warning">
+<h3><span class="sev warning">Warning</span> No sitemap found</h3>
+<p><strong>Evidence</strong></p>
+<ul>
+<li><code>none of /wp-sitemap.xml, /sitemap.xml, /sitemap_index.xml answered</code></li>
+</ul>
+<p><strong>Why it matters:</strong> Search engines find pages faster with a sitemap.</p>
+<p><strong>How to fix</strong></p>
+<ol>
+<li>Turn on the built-in sitemap or an SEO plugin sitemap.</li>
+<li>Add a Sitemap: line to robots.txt.</li>
+</ol>
+<p><strong>Effort:</strong> about 30 minutes</p>
+<p><strong>References</strong></p>
+<ul>
+<li><a href="https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000" rel="noopener noreferrer nofollow">Wordfence: Example Forms &lt;= 2.1 - Cross-Site Scripting</a></li>
+</ul>
+</article>
+</section>
+<section aria-labelledby="ct-h"><h2 id="ct-h">Couldn't tell (not checked; this is not a pass)</h2>
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">Area</th><th scope="col">Why it could not be checked</th></tr></thead>
+<tbody>
+<tr><th scope="row">security.php-version</th><td>Security</td><td>the PHP version is not visible from outside (no PHP version in the response headers)</td></tr>
+<tr><th scope="row">speed.*</th><td>Speed</td><td>PageSpeed did not answer, so speed was not measured</td></tr>
+</tbody>
+</table>
+</section>
+<section aria-labelledby="lim-h"><h2 id="lim-h">What an outside scan cannot see</h2>
+<p>An outside scan cannot see backups, database health, who has admin access, whether two-factor sign-in is on, or whether files have been changed. Nothing in this report covers those.</p>
+<p>Vulnerability data last updated 2026-12-11T00:00:00Z</p>
+</section>
+<section aria-labelledby="lic-h"><h2 id="lic-h">Data licences</h2>
+<ul>
+<li>Copyright 2012-2026 Defiant Inc.</li>
+<li>License: Wordfence Intelligence Vulnerability Data is free to use under the terms of the licence below.</li>
+<li><a href="https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/" rel="noopener noreferrer nofollow">https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/</a></li>
+<li>Copyright 1999-2026 The MITRE Corporation. CVE is a registered trademark of the MITRE Corporation.</li>
+<li><a href="https://www.cve.org/Legal/TermsOfUse" rel="noopener noreferrer nofollow">https://www.cve.org/Legal/TermsOfUse</a></li>
+<li><a href="https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000" rel="noopener noreferrer nofollow">Wordfence: Example Forms &lt;= 2.1 - Cross-Site Scripting</a></li>
+</ul>
+</section>
+<p><a href="https://github.com/absoftware/wp-audit#how-the-score-works" rel="noopener noreferrer nofollow">How the score works</a></p>
+<p><a href="https://example.com/wp-audit" rel="noopener noreferrer nofollow">Want these fixed for you?</a></p>
+</main>
+</body>
+</html>

@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "tool": { "name": "wp-audit", "version": "0.1.0" },
+  "target": { "url": "https://example.test/", "finalUrl": "https://www.example.test/" },
+  "scannedAt": "2026-12-12T09:30:00.000Z",
+  "wordpress": { "detected": true, "signals": ["generator meta tag: WordPress 6.4"] },
+  "score": { "value": 58, "counts": { "critical": 1, "warning": 2, "info": 0 } },
+  "findings": [
+    {
+      "id": "security.vulnerable-component",
+      "group": "security",
+      "severity": "critical",
+      "title": "A WordPress component has a known security hole",
+      "evidence": ["plugin example-forms 2.1 (version read from an asset URL; inferred)", "Wordfence record: Example Forms <= 2.1 - Cross-Site Scripting; fixed in 2.2"],
+      "why": "Wordfence has published a security problem that affects the version this site appears to run.",
+      "fix": ["Take a full backup.", "Update the plugin to the fixed version."],
+      "effort": "about 1 hour",
+      "canFix": true,
+      "references": [
+        {
+          "label": "Wordfence: Example Forms <= 2.1 - Cross-Site Scripting",
+          "url": "https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000",
+          "notices": [
+            "Copyright 2012-2026 Defiant Inc.",
+            "License: Wordfence Intelligence Vulnerability Data is free to use under the terms of the licence below.",
+            "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/",
+            "Copyright 1999-2026 The MITRE Corporation. CVE is a registered trademark of the MITRE Corporation.",
+            "https://www.cve.org/Legal/TermsOfUse"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "security.xmlrpc",
+      "group": "security",
+      "severity": "warning",
+      "title": "XML-RPC is switched on",
+      "evidence": ["/xmlrpc.php answers: XML-RPC server accepts POST requests only"],
+      "why": "The old remote-publishing door is open, and attackers try it for password guessing.",
+      "fix": ["Disable XML-RPC unless an app needs it."],
+      "effort": "about 15 minutes",
+      "canFix": true,
+      "references": []
+    },
+    {
+      "id": "search.sitemap",
+      "group": "search",
+      "severity": "warning",
+      "title": "No sitemap found",
+      "evidence": ["none of /wp-sitemap.xml, /sitemap.xml, /sitemap_index.xml answered"],
+      "why": "Search engines find pages faster with a sitemap.",
+      "fix": ["Turn on the built-in sitemap or an SEO plugin sitemap.", "Add a Sitemap: line to robots.txt."],
+      "effort": "about 30 minutes",
+      "canFix": true,
+      "references": [
+        {
+          "label": "Wordfence: Example Forms <= 2.1 - Cross-Site Scripting",
+          "url": "https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000",
+          "notices": ["Copyright 2012-2026 Defiant Inc."]
+        }
+      ]
+    }
+  ],
+  "couldntTell": [
+    { "checkId": "security.php-version", "group": "security", "reason": "the PHP version is not visible from outside (no PHP version in the response headers)" },
+    { "checkId": "speed.*", "group": "speed", "reason": "PageSpeed did not answer, so speed was not measured" }
+  ],
+  "detected": [{ "type": "core", "slug": "wordpress", "version": "6.4", "versionSource": "generator", "confidence": "exact" }],
+  "caching": [],
+  "notes": ["Made 23 requests to the site."],
+  "dataFreshness": { "vulnerabilityIndexUpdatedAt": "2026-12-11T00:00:00Z" }
+}
