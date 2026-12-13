@@ -160,7 +160,9 @@ describe('run: not auditable', () => {
     expect(code).toBe(0);
     const report = ReportSchema.parse(JSON.parse(h.out()));
     expect(report.wordpress.detected).toBe(false);
-    expect(report.notes.join(' ')).toMatch(/forced/);
+    expect(report.score.value).toBeNull();
+    expect(report.couldntTell.map((c) => c.reason).join(' ')).toMatch(/checks were forced/);
+    expect(h.err()).not.toMatch(/did not run/);
     expect(report.findings.length + report.couldntTell.length).toBeGreaterThan(1);
   });
   it('a firewall challenge exits 3 and names the block', async () => {
@@ -344,6 +346,14 @@ describe('run: the test-only address seam', () => {
     expect(await run(['http://127.0.0.1:45678/', '--no-speed'], h.io, deps(routes))).toBe(0);
     const other = harness({ WP_AUDIT_TEST_ONLY_ALLOW_HOSTPORT: '127.0.0.1:45678' });
     expect(await run(['http://127.0.0.1:45679/'], other.io, deps(routes))).toBe(2);
+  });
+  it('the OFFLINE variable prints a stderr note, like the allowlist does, saying it is for tests only', async () => {
+    const h = harness({ WP_AUDIT_TEST_ONLY_OFFLINE: '1' });
+    await run([ORIGIN, '--no-speed'], h.io, deps(wp));
+    expect(h.err()).toMatch(/Note: WP_AUDIT_TEST_ONLY_OFFLINE is set: .*tests only/);
+    const plain = harness();
+    await run([ORIGIN, '--no-speed'], plain.io, deps(wp));
+    expect(plain.err()).not.toContain('WP_AUDIT_TEST_ONLY_OFFLINE');
   });
   it('a malformed value is exit 2', async () => {
     const h = harness({ WP_AUDIT_TEST_ONLY_ALLOW_HOSTPORT: '*' });

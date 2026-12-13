@@ -17,6 +17,7 @@ let server: Server;
 let origin: string;
 let hostPort: string;
 let home: string;
+let hits = 0;
 
 function page(wp: boolean): string {
   return wp
@@ -28,6 +29,7 @@ beforeAll(async () => {
   if (!existsSync(MAIN)) throw new Error('packages/cli/dist/main.js is missing: build first (pnpm build at the repository root)');
   home = await mkdtemp(join(tmpdir(), 'wpa-e2e-'));
   server = createServer((req, res) => {
+    hits++;
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/' ) res.writeHead(200, { 'content-type': 'text/html' }).end(page(true));
     else if (path === '/static/') res.writeHead(200, { 'content-type': 'text/html' }).end(page(false));
@@ -86,8 +88,10 @@ describe('built CLI, end to end (loopback fixture only)', () => {
     expect(r.out).toContain("doesn't look like WordPress");
   });
 
-  it('without the TEST_ONLY variable the loopback address is refused (exit 2) and nothing is requested', async () => {
+  it('without the TEST_ONLY_ALLOW_HOSTPORT variable the loopback address is refused (exit 2) and the server sees no request', async () => {
+    const hitsBefore = hits;
     const before = await cli([origin, '--no-speed'], { WP_AUDIT_TEST_ONLY_OFFLINE: '1' });
+    expect(hits).toBe(hitsBefore);
     expect(before.code).toBe(2);
     expect(before.err).toContain('wp-audit:');
     expect(before.out).toBe('');

@@ -1,6 +1,7 @@
 {
   "name": "@absoftware/wp-audit-core",
   "version": "0.1.0",
+  "private": true,
   "description": "Outside-in WordPress audit engine",
   "license": "MIT",
   "type": "module",

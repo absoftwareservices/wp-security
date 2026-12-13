@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import {
   buildIndex,
   FEED_TIMEOUT_MS,
@@ -114,10 +114,15 @@ async function loadUrl(start: string, http: typeof fetch, max: number, timeoutMs
   }
 }
 
+/** Group- or world-writable: anyone else could have replaced what is in it. (Not meaningful on Windows.) */
+const othersCanWrite = (mode: number): boolean => process.platform !== 'win32' && (mode & 0o022) !== 0;
+
 async function readCache(file: string, now: Date, max: number): Promise<VulnIndex | undefined> {
   try {
+    const d = await lstat(dirname(file));
+    if (!d.isDirectory() || othersCanWrite(d.mode)) return undefined; // a symbolic link, or a folder others can write to: not trusted
     const l = await lstat(file);
-    if (!l.isFile() || l.size > max) return undefined; // symbolic links and oversized files are never trusted
+    if (!l.isFile() || l.size > max || othersCanWrite(l.mode)) return undefined; // symbolic links, oversized and others-writable files are never trusted
     const index = parseIndex(JSON.parse(await readFile(file, 'utf8')));
     const at = Date.parse(index.generatedAt);
     if (!Number.isFinite(at)) return undefined;
@@ -128,9 +133,32 @@ async function readCache(file: string, now: Date, max: number): Promise<VulnInde
   }
 }
 
+/**
+ * Makes the cache folder private. A symbolic link is refused (the folder itself is never followed). A folder we created is
+ * set to 0700, and so is an existing one that belongs to the current user (mkdir's mode does not touch an existing folder);
+ * a failure to chmod is ignored, but a folder others can still write to is refused.
+ */
+async function prepareCacheDir(dir: string): Promise<void> {
+  let created = false;
+  try {
+    const l = await lstat(dir);
+    if (l.isSymbolicLink() || !l.isDirectory()) throw new Error('unsafe cache folder');
+  } catch (e) {
+    if ((e as { code?: unknown })?.code !== 'ENOENT') throw e;
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    created = true;
+  }
+  const l = await lstat(dir);
+  if (l.isSymbolicLink() || !l.isDirectory()) throw new Error('unsafe cache folder');
+  if (process.platform === 'win32') return;
+  const mine = typeof process.getuid === 'function' && l.uid === process.getuid();
+  if ((created || mine) && (l.mode & 0o777) !== 0o700) await chmod(dir, 0o700).catch(() => {});
+  if (othersCanWrite((await lstat(dir)).mode)) throw new Error('cache folder is writable by others');
+}
+
 /** Atomic: a private temp file in the same directory, then rename. Directory 0700, file 0600. */
 async function writeCache(dir: string, file: string, index: VulnIndex): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await prepareCacheDir(dir);
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, JSON.stringify(index), { flag: 'wx', mode: 0o600 });

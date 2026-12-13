@@ -189,6 +189,7 @@ async function runInner(argv: string[], io: CliIo, deps: CliDeps): Promise<numbe
   if (allow.length > 0) err(`Note: ${TEST_ONLY_ALLOW} is set: the address guard is relaxed for ${clean(allow.join(', '))}. This is for tests only.`);
 
   const offline = io.env[TEST_ONLY_OFFLINE] === '1';
+  if (offline) err(`Note: ${TEST_ONLY_OFFLINE} is set: requests to wordpress.org, Wordfence and Google PageSpeed are made to fail. This is for tests only, never for real scans.`);
   const http: typeof fetch | undefined = deps.http ?? (offline ? (async () => Promise.reject(new TypeError('offline'))) as typeof fetch : undefined);
   const now = io.now?.() ?? new Date();
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, stat, readdir, rm, mkdir, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, stat, readdir, rm, mkdir, symlink, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UsageError } from '../src/options.js';
@@ -220,5 +220,49 @@ describe('resolveVulnIndex: WORDFENCE_API_KEY and the cache', () => {
     expect(r.index).toBeDefined();
     expect(r.note).toMatch(/cache/i);
     expect(r.note).not.toContain(KEY);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('resolveVulnIndex: cache permissions', () => {
+  const env = { WORDFENCE_API_KEY: KEY };
+  const file = () => join(cacheDir, 'vuln-index.json');
+
+  it('tightens an existing group-writable cache directory that is ours to 0700', async () => {
+    await mkdir(cacheDir, { recursive: true });
+    await chmod(cacheDir, 0o775);
+    const r = await resolveVulnIndex({ ...base(), env, http: stubHttp(200).http });
+    expect(r.index).toBeDefined();
+    expect((await stat(cacheDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(file())).mode & 0o777).toBe(0o600);
+  });
+
+  it('ignores a group/world-writable cache file and rebuilds it', async () => {
+    await resolveVulnIndex({ ...base(), env, http: stubHttp(200).http });
+    await chmod(file(), 0o666);
+    const { http, calls } = stubHttp(200);
+    const r = await resolveVulnIndex({ ...base(), env, http });
+    expect(calls).toHaveLength(1);
+    expect(r.index).toBeDefined();
+    expect((await stat(file())).mode & 0o022).toBe(0);
+  });
+
+  it('ignores a cache in a group/world-writable directory (and then tightens it)', async () => {
+    await resolveVulnIndex({ ...base(), env, http: stubHttp(200).http });
+    await chmod(cacheDir, 0o777);
+    const { http, calls } = stubHttp(200);
+    await resolveVulnIndex({ ...base(), env, http });
+    expect(calls).toHaveLength(1);
+    expect((await stat(cacheDir)).mode & 0o777).toBe(0o700);
+  });
+
+  it('a symbolic-link cache directory is never used or written: a note, and the audit continues', async () => {
+    const real = join(dir, 'real');
+    await mkdir(real, { recursive: true });
+    await mkdir(join(dir, 'cache'), { recursive: true });
+    await symlink(real, cacheDir);
+    const r = await resolveVulnIndex({ ...base(), env, http: stubHttp(200).http });
+    expect(r.index).toBeDefined();
+    expect(r.note).toMatch(/cache/i);
+    expect(await readdir(real)).toEqual([]);
   });
 });

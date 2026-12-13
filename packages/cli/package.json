@@ -1,6 +1,7 @@
 {
   "name": "@absoftware/wp-audit",
   "version": "0.1.0",
+  "private": true,
   "description": "Command line WordPress audit: scans a site from the outside and prints a plain-language report",
   "license": "MIT",
   "type": "module",
