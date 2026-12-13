@@ -1,0 +1,309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "tool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "finalUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "finalUrl"
+      ],
+      "additionalProperties": false
+    },
+    "scannedAt": {
+      "type": "string"
+    },
+    "wordpress": {
+      "type": "object",
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "detected",
+        "signals"
+      ],
+      "additionalProperties": false
+    },
+    "score": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "critical": {
+              "type": "number"
+            },
+            "warning": {
+              "type": "number"
+            },
+            "info": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "critical",
+            "warning",
+            "info"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "value",
+        "counts"
+      ],
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "security",
+              "speed",
+              "search",
+              "upkeep"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "why": {
+            "type": "string"
+          },
+          "fix": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "effort": {
+            "type": "string"
+          },
+          "canFix": {
+            "type": "boolean"
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "notices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "label",
+                "url",
+                "notices"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "severity",
+          "title",
+          "evidence",
+          "why",
+          "fix",
+          "effort",
+          "canFix",
+          "references"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "couldntTell": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "checkId": {
+            "type": "string"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "security",
+                  "speed",
+                  "search",
+                  "upkeep"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "general"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkId",
+          "group",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "detected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "core",
+              "plugin",
+              "theme"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "versionSource": {
+            "type": "string",
+            "enum": [
+              "generator",
+              "feed",
+              "readme",
+              "opml",
+              "style",
+              "asset"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "inferred"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "slug"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "caching": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "dataFreshness": {
+      "type": "object",
+      "properties": {
+        "vulnerabilityIndexUpdatedAt": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "tool",
+    "target",
+    "scannedAt",
+    "wordpress",
+    "score",
+    "findings",
+    "couldntTell",
+    "detected",
+    "caching",
+    "notes",
+    "dataFreshness"
+  ],
+  "additionalProperties": false
+}
