@@ -71,7 +71,76 @@ describe('summarizePageSpeed', () => {
   );
 });
 
+describe('summarizePageSpeed hardening', () => {
+  const lh = (audits: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    lighthouseResult: { categories: { performance: { score: 0.9 } }, audits, ...extra },
+  });
+  it.each([0, 0.9])('runtimeError with score %s -> failed', (score) => {
+    const raw = { lighthouseResult: { runtimeError: { code: 'FAILED_DOCUMENT_REQUEST', message: 'SECRETMSG' }, categories: { performance: { score } }, audits: {} } };
+    expect(() => summarizePageSpeed(raw)).toThrow(PageSpeedError);
+    try {
+      summarizePageSpeed(raw);
+    } catch (e) {
+      expect((e as PageSpeedError).kind).toBe('failed');
+      expect((e as Error).message).not.toContain('SECRETMSG');
+    }
+  });
+  it('strips control characters and collapses whitespace in titles, keeps 200 cap', () => {
+    const s = summarizePageSpeed(
+      lh({
+        a: { id: 'a', title: '<img onerror=x>\u001b[31mred\u0085  \n\t x', details: { overallSavingsMs: 5 } },
+        b: { id: 'b', title: 'y'.repeat(500), details: { overallSavingsMs: 5 } },
+      }),
+    );
+    expect(s.opportunities[0]!.title).toBe('<img onerror=x> [31mred x');
+    expect(/[\u0000-\u001f\u007f-\u009f]/.test(s.opportunities[0]!.title)).toBe(false);
+    expect(s.opportunities[1]!.title).toHaveLength(200);
+  });
+  it('drops absurd savings values', () => {
+    const s = summarizePageSpeed(
+      lh({
+        a: { id: 'a', title: 'a', details: { overallSavingsMs: 1e308, overallSavingsBytes: 1e308 } },
+        b: { id: 'b', title: 'b', details: { overallSavingsMs: 1e308, overallSavingsBytes: 100 } },
+      }),
+    );
+    expect(s.opportunities).toEqual([{ id: 'b', title: 'b', savingsBytes: 100 }]);
+  });
+  it('reads insight audits with only metricSavings (max), tolerating odd shapes', () => {
+    const s = summarizePageSpeed(
+      lh({
+        'lcp-insight': { id: 'lcp-insight', title: 'LCP', details: { type: 'insight' }, metricSavings: { LCP: 300, FCP: 450, CLS: 0.1 } },
+        odd: { id: 'odd', title: 'odd', metricSavings: { LCP: 'x', FCP: -1, TBT: 1e99 } },
+        odd2: { id: 'odd2', metricSavings: 5, details: 'nope' },
+      }),
+    );
+    expect(s.opportunities).toEqual([{ id: 'lcp-insight', title: 'LCP', savingsMs: 450 }]);
+  });
+  it('result is frozen', () => {
+    const s = summarizePageSpeed(fixture);
+    expect(Object.isFrozen(s) && Object.isFrozen(s.lab) && Object.isFrozen(s.opportunities) && Object.isFrozen(s.opportunities[0])).toBe(true);
+    expect(() => {
+      (s.opportunities as unknown[]).push(1);
+    }).toThrow();
+  });
+});
+
 describe('pagespeed client', () => {
+  it('a body read that stalls past the timeout -> timeout', async () => {
+    const stalled = new ReadableStream<Uint8Array>({ start() {} });
+    const c = createPageSpeedClient({ http: stub(() => new Response(stalled, { status: 200 })).http, timeoutMs: 30 });
+    expect(await kindOf(c.run('https://example.com/'))).toBe('timeout');
+  });
+  it('cached summary cannot be mutated by one caller to affect another', async () => {
+    const c = createPageSpeedClient({ http: stub(() => json(fixture)).http });
+    const a = await c.run('https://example.com/');
+    const b = await c.run('https://example.com/');
+    expect(a).toBe(b);
+    expect(() => {
+      (a.lab as { lcpMs?: number }).lcpMs = 1;
+    }).toThrow();
+    expect(b.lab.lcpMs).toBe(4523.7);
+  });
+
   it('asks for mobile performance of the given URL, no key by default, project UA, no cookies', async () => {
     const s = stub(() => json(fixture));
     const c = createPageSpeedClient({ http: s.http });
