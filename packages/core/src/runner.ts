@@ -38,6 +38,8 @@ export interface AuditOptions {
   now?: Date;
   onProgress?: (e: ProgressEvent) => void;
   checks?: Check[];
+  /** 'host:port' entries exempt from the address and port guards (see FetcherConfig). TESTS ONLY; never from user input. */
+  unsafeTestAllowlist?: string[];
   /** Time limits in milliseconds. Defaults: 30 s per check, 70 s for speed checks, 120 s for all checks together. Tests only. */
   timeouts?: Partial<{ checkMs: number; speedMs: number; totalMs: number }>;
 }
@@ -246,7 +248,7 @@ function coverageNote(label: 'plugin' | 'theme', list: DetectedExtension[]): str
 }
 
 export async function runAudit(input: string, options: AuditOptions = {}): Promise<Report> {
-  const target = normalizeTarget(input); // TargetError propagates: nothing was requested
+  const target = normalizeTarget(input, { unsafeTestAllowlist: options.unsafeTestAllowlist }); // TargetError propagates: nothing was requested
   const now = options.now ?? new Date();
   try {
     return await audit(target, now, options);
@@ -266,7 +268,7 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
       /* a broken progress listener never stops the scan */
     }
   };
-  const base = options.fetcher ?? createFetcher();
+  const base = options.fetcher ?? createFetcher({ unsafeTestAllowlist: options.unsafeTestAllowlist });
   const startRequests = base.requestsMade;
   const tracked = trackFetcher(base);
   const fetcher = tracked.fetcher;
@@ -312,7 +314,7 @@ async function audit(target: Target, now: Date, options: AuditOptions): Promise<
   if (snapshot.finalUrl !== snapshot.requestedUrl) {
     const proto = target.url.protocol === 'https:' && final.protocol === 'http:' ? 'https:' : final.protocol;
     try {
-      checkTarget = normalizeTarget(`${proto}//${final.hostname}${target.url.pathname}`);
+      checkTarget = normalizeTarget(`${proto}//${final.hostname}${final.port ? `:${final.port}` : ''}${target.url.pathname}`, { unsafeTestAllowlist: options.unsafeTestAllowlist });
     } catch {
       checkTarget = target;
     }

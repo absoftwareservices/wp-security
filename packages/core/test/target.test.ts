@@ -96,3 +96,18 @@ describe('siteUrl', () => {
     expect(siteUrl(normalizeTarget('example.com'), 'xmlrpc.php').href).toBe('https://example.com/xmlrpc.php');
   });
 });
+
+describe('normalizeTarget unsafeTestAllowlist (tests only)', () => {
+  it('refuses a loopback address with a test port by default', () => {
+    expect(() => normalizeTarget('http://127.0.0.1:41234/')).toThrow(TargetError);
+  });
+  it('accepts exactly the listed host:port and nothing else', () => {
+    const allow = ['127.0.0.1:41234'];
+    expect(normalizeTarget('http://127.0.0.1:41234/', { unsafeTestAllowlist: allow }).url.href).toBe('http://127.0.0.1:41234/');
+    expect(() => normalizeTarget('http://127.0.0.1:41235/', { unsafeTestAllowlist: allow })).toThrow(TargetError);
+    expect(() => normalizeTarget('http://localhost:41234/', { unsafeTestAllowlist: allow })).toThrow(TargetError);
+  });
+  it('still refuses credentials in an allowlisted address', () => {
+    expect(() => normalizeTarget('http://u:p@127.0.0.1:41234/', { unsafeTestAllowlist: ['127.0.0.1:41234'] })).toThrow(TargetError);
+  });
+});

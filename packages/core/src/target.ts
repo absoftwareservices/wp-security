@@ -34,7 +34,7 @@ const BAD_CHARS = /[\s\u0000-\u001f\u007f]/;
  * isForbiddenHostName): the guarded DNS lookup alone is not sufficient, because
  * Node never calls `lookup` for IP-literal hosts.
  */
-export function normalizeTarget(input: string): Target {
+export function normalizeTarget(input: string, opts: { unsafeTestAllowlist?: string[] } = {}): Target {
   const trimmed = typeof input === 'string' ? input.trim() : '';
   if (trimmed === '') throw new TargetError('empty', 'Enter the address of the site to audit.');
   if (BAD_CHARS.test(trimmed)) throw new TargetError('invalid-url', 'That does not look like a web address.');
@@ -52,11 +52,16 @@ export function normalizeTarget(input: string): Target {
   if (url.username !== '' || url.password !== '') {
     throw new TargetError('credentials-not-allowed', 'Addresses with a username or password are not allowed.');
   }
-  if (url.port !== '' && url.port !== '80' && url.port !== '443') {
-    throw new TargetError('unsupported-port', 'Only the standard web ports (80 and 443) can be audited.');
-  }
-  if (isForbiddenHostName(url.hostname)) {
-    throw new TargetError('forbidden-host', 'That address points to a private or internal host and cannot be audited.');
+  // TESTS ONLY: an exact host:port listed by the caller skips the port and host checks (same rule as the fetcher's allowlist).
+  const hostPort = `${url.hostname}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`.toLowerCase();
+  const allowed = (opts.unsafeTestAllowlist ?? []).some((e) => e.toLowerCase() === hostPort);
+  if (!allowed) {
+    if (url.port !== '' && url.port !== '80' && url.port !== '443') {
+      throw new TargetError('unsupported-port', 'Only the standard web ports (80 and 443) can be audited.');
+    }
+    if (isForbiddenHostName(url.hostname)) {
+      throw new TargetError('forbidden-host', 'That address points to a private or internal host and cannot be audited.');
+    }
   }
 
   url.hostname = url.hostname.replace(/\.+$/, '');
