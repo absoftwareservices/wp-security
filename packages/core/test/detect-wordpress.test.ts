@@ -31,7 +31,7 @@ describe('detectWordPress', () => {
 
   it('caps evidence at 300 characters', async () => {
     const d = await detect(`<meta name="generator" content="WordPress ${'9'.repeat(1000)}">`);
-    expect(d.signals[0]!.length).toBeLessThan(340);
+    expect(d.signals[0]!.length).toBeLessThanOrEqual(300);
   });
 
   it('ignores anchors and cross-origin images pointing at wp-content', async () => {
@@ -39,6 +39,25 @@ describe('detectWordPress', () => {
       '<a href="https://other.example/wp-content/uploads/x.pdf">x</a><img src="https://other.example/wp-content/uploads/y.png"><script src="https://cdn.shopify.com/a.js"></script>',
     );
     expect(d.detected).toBe(false);
+  });
+
+  it('ignores cross-origin preload, alternate and canonical links to wp-content', async () => {
+    const d = await detect(
+      '<link rel="preload" as="image" href="https://other.example/wp-content/a.png"><link rel="alternate" href="https://other.example/wp-content/feed">' +
+        '<link rel="canonical" href="https://other.example/wp-content/x"><link rel="dns-prefetch" href="https://other.example/wp-content/">' +
+        '<link rel="stylesheet" href="https://other.example/wp-content/a.css">',
+    );
+    expect(d.detected).toBe(false);
+  });
+
+  it('does not treat a cross-origin wp-content script as sufficient alone', async () => {
+    expect((await detect('<script src="https://cdn.other.example/wp-content/a.js"></script>')).detected).toBe(false);
+  });
+
+  it('counts same-host stylesheet, icon and script preload links', async () => {
+    expect((await detect('<link rel="icon" href="/wp-content/uploads/f.png">')).detected).toBe(true);
+    expect((await detect('<link rel="preload" as="script" href="/wp-includes/js/a.js">')).detected).toBe(true);
+    expect((await detect('<link rel="alternate" href="/wp-content/feed">')).detected).toBe(false);
   });
 
   it('counts a same-host image under wp-content', async () => {

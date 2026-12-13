@@ -1,12 +1,13 @@
 import * as cheerio from 'cheerio';
+import { Parser } from 'htmlparser2';
 import type { CheerioAPI } from 'cheerio';
 import { FetchError, type FetchResult, type SafeFetcher } from './net/safe-fetcher.js';
 import type { Target } from './target.js';
 import { detectWordPress } from './detect/wordpress.js';
 
-/** Pages deeper or with more tags than this are not parsed: cheerio/parse5 is quadratic on deep nesting. */
+/** Pages nested deeper or with more open tags than this are not parsed: tree traversal is quadratic on deep trees. */
 export const MAX_HTML_DEPTH = 256;
-export const MAX_HTML_TAGS = 50_000;
+export const MAX_HTML_TAGS = 25_000;
 /** A 200 answer is only judged a firewall interstitial when it is this small and shows no WordPress signal. */
 const INTERSTITIAL_MAX_BYTES = 20_000;
 
@@ -35,54 +36,39 @@ const MARKERS: { needle: string; reason: string }[] = [
   { needle: 'checking your browser before accessing', reason: 'a browser-check page' },
 ];
 
-const VOID = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr','p','li','dt','dd','tr','td','th','option','thead','tbody','tfoot','colgroup','body','html','head']);
-const RAW = new Set(['script', 'style', 'textarea', 'title']);
+class TooComplex extends Error {}
 
 /**
- * Single linear pass over the body: true when rough open-tag nesting depth or tag count is too high to parse safely.
- * Void elements, self-closing tags and optional-close elements (p, li, td ...) never add depth.
+ * Walks the body with the same htmlparser2 tokenizer/parser that builds the tree (so `<div/>`, stray closes and
+ * auto-closing follow its rules), keeping only a depth counter: linear time, no tree. Throws TooComplex past the limits.
+ * Counts OPEN tags only.
  */
-export function isTooComplex(html: string): boolean {
-  const s = html.toLowerCase();
+function screen(html: string): void {
   let depth = 0;
-  let tags = 0;
-  let i = s.indexOf('<');
-  while (i !== -1) {
-    const c = s.charCodeAt(i + 1);
-    if (s.startsWith('<!--', i)) {
-      const e = s.indexOf('-->', i + 4);
-      if (e === -1) break;
-      i = s.indexOf('<', e + 3);
-      continue;
-    }
-    if (c === 47 /* / */) {
-      tags++;
+  let opened = 0;
+  const parser = new Parser({
+    onopentag() {
+      depth++;
+      opened++;
+      if (depth > MAX_HTML_DEPTH || opened > MAX_HTML_TAGS) throw new TooComplex();
+    },
+    onclosetag() {
       if (depth > 0) depth--;
-    } else if (c >= 97 && c <= 122) {
-      tags++;
-      let j = i + 1;
-      while (j < s.length) {
-        const d = s.charCodeAt(j);
-        if ((d >= 97 && d <= 122) || (d >= 48 && d <= 57) || d === 45 || d === 58) j++;
-        else break;
-      }
-      const name = s.slice(i + 1, j);
-      const end = s.indexOf('>', j);
-      const selfClosing = end !== -1 && s.charCodeAt(end - 1) === 47;
-      if (RAW.has(name) && !selfClosing) {
-        const close = s.indexOf(`</${name}`, j);
-        if (close === -1) break;
-        i = s.indexOf('<', close + 1);
-        tags++;
-        if (tags > MAX_HTML_TAGS) return true;
-        continue;
-      }
-      if (!VOID.has(name) && !selfClosing) depth++;
-    }
-    if (depth > MAX_HTML_DEPTH || tags > MAX_HTML_TAGS) return true;
-    i = s.indexOf('<', i + 1);
+    },
+  });
+  parser.write(html);
+  parser.end();
+}
+
+/** Parse with htmlparser2 (no adoption-agency quadratic behaviour) after the depth screen. Returns undefined when too complex. */
+function parseBounded(html: string): CheerioAPI | undefined {
+  try {
+    screen(html);
+    return cheerio.load(html, { xml: { xmlMode: false, decodeEntities: true } });
+  } catch (e) {
+    if (e instanceof TooComplex || e instanceof RangeError) return undefined;
+    throw e;
   }
-  return false;
 }
 
 function markerReason(head: string): string | undefined {
@@ -152,13 +138,18 @@ export async function buildSnapshot(fetcher: SafeFetcher, target: Target): Promi
   }
   const type = res.contentType.toLowerCase();
   if (type !== '' && !type.includes('html')) return { ...base, html: '', $: empty(), notHtml: true };
-  if (isTooComplex(res.body)) {
-    return { ...base, html: '', $: empty(), notHtml: false, unreachable: 'page too complex to read' };
-  }
-  const snap: SiteSnapshot = { ...base, html: res.body, $: cheerio.load(res.body), notHtml: false };
-  if (res.status === 200 && res.body.length < INTERSTITIAL_MAX_BYTES && !detectWordPress(snap).detected) {
-    const reason = markerReason(res.body.toLowerCase());
-    if (reason) return { ...base, html: '', $: empty(), notHtml: false, blocked: reason };
+  const tooComplex: SiteSnapshot = { ...base, html: '', $: empty(), notHtml: false, unreachable: 'page too complex to read' };
+  const $ = parseBounded(res.body);
+  if (!$) return tooComplex;
+  const snap: SiteSnapshot = { ...base, html: res.body, $, notHtml: false };
+  try {
+    if (res.status === 200 && res.body.length < INTERSTITIAL_MAX_BYTES && !detectWordPress(snap).detected) {
+      const reason = markerReason(res.body.toLowerCase());
+      if (reason) return { ...base, html: '', $: empty(), notHtml: false, blocked: reason };
+    }
+  } catch (e) {
+    if (e instanceof RangeError) return tooComplex;
+    throw e;
   }
   return snap;
 }

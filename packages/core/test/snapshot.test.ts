@@ -65,17 +65,50 @@ describe('buildSnapshot', () => {
   const page = (body: string, extra: Record<string, unknown> = {}) =>
     stubFetcher({ [home]: { headers: html, body, ...extra } });
 
-  it('refuses pathologically nested markup quickly', async () => {
+  const attrs = (n: number): string => '<div ' + Array.from({ length: n }, (_, i) => `a${i}=1`).join(' ') + '>';
+  const payloads: [string, string][] = [
+    ['200k nested divs', '<div>'.repeat(200_000)],
+    ['900 KB nested divs', '<div>'.repeat(180_000)],
+    ['49k <div/>', '<div/>'.repeat(49_000)],
+    ['stray closes', '<div></x>'.repeat(24_000)],
+    ['<script> in attribute then divs', '<a t="<script>">' + '<div>'.repeat(49_000)],
+    ['<!-- in attribute then divs', '<a t="<!--">' + '<div>'.repeat(49_000)],
+    ['60k attributes', attrs(60_000)],
+    ['100k attributes', attrs(100_000)],
+    ['1 MB unclosed <b>', '<b>'.repeat(330_000)],
+    ['1 MB unclosed <font>', '<font>'.repeat(140_000)],
+    ['unclosed <a>', '<a href=x>'.repeat(90_000)],
+    ['nested tables', '<table><tr><td>'.repeat(60_000)],
+    ['nested select', '<select>'.repeat(120_000)],
+    ['nested svg and math', '<svg>'.repeat(100_000) + '<math>'.repeat(100_000)],
+    ['1 MB <', '<'.repeat(1_000_000)],
+    ['1 MB &', '&'.repeat(1_000_000)],
+    ['25k flat spans', '<span></span>'.repeat(25_000)],
+    ['90k flat spans', '<span></span>'.repeat(90_000)],
+  ];
+  it.each(payloads)('bounded time on hostile markup: %s', async (_n, body) => {
     const t0 = Date.now();
-    const s = await buildSnapshot(page('<div>'.repeat(200_000)), target);
+    const s = await buildSnapshot(page(body), target);
+    s.$('[src],[href]').each(() => {});
     expect(Date.now() - t0).toBeLessThan(1000);
-    expect(s.unreachable).toBe('page too complex to read');
-    expect(s.html).toBe('');
+    if (s.unreachable !== undefined) {
+      expect(s.unreachable).toBe('page too complex to read');
+      expect(s.html).toBe('');
+    }
   });
 
-  it('refuses a page with too many tags', async () => {
-    const s = await buildSnapshot(page('<span></span>'.repeat(30_000)), target);
+  it('refuses deep nesting as too complex', async () => {
+    const s = await buildSnapshot(page('<div>'.repeat(200_000)), target);
     expect(s.unreachable).toBe('page too complex to read');
+    expect((await buildSnapshot(page('<div/>'.repeat(49_000)), target)).unreachable).toBe('page too complex to read');
+  });
+
+  it('parses a page with 20k elements and refuses 90k quickly', async () => {
+    const s = await buildSnapshot(page('<span></span>'.repeat(20_000)), target);
+    expect(s.unreachable).toBeUndefined();
+    const t0 = Date.now();
+    expect((await buildSnapshot(page('<span></span>'.repeat(90_000)), target)).unreachable).toBe('page too complex to read');
+    expect(Date.now() - t0).toBeLessThan(1000);
   });
 
   it('still parses a realistic WordPress homepage', async () => {
