@@ -3,6 +3,7 @@ import type { DirectoryEntry } from '../data/wporg.js';
 import { mapLimit } from '../util/map-limit.js';
 import type { CheckContext } from './types.js';
 import { FetchError, type FetchResult } from '../net/safe-fetcher.js';
+import { PageSpeedError, type PageSpeedSummary } from '../data/pagespeed.js';
 
 /** Text that came from the scanned site or a feed is data: control characters become spaces and the length is capped. */
 export function cleanText(s: unknown, max = 100): string {
@@ -132,3 +133,40 @@ export function snapshotHeader(ctx: CheckContext, name: string): string | undefi
   const v = ctx.snapshot.headers[name.toLowerCase()];
   return typeof v === 'string' ? v : undefined;
 }
+
+export type PageSpeedResult = { ok: true; summary: PageSpeedSummary } | { ok: false; reason: string };
+
+/**
+ * The one PageSpeed run for this scan (memo key 'psi'), asked for the address that was requested. Never throws.
+ * No client, a rate limit, a timeout or any failure is "couldn't tell" with a plain reason: never a score, never fine.
+ */
+export function getPageSpeed(ctx: CheckContext): Promise<PageSpeedResult> {
+  return ctx.memo<PageSpeedResult>('psi', async () => {
+    const client = ctx.data.pageSpeed;
+    if (!client) return { ok: false, reason: 'speed checks were skipped (no PageSpeed key or client was set up)' };
+    try {
+      const summary = await client.run(ctx.target.url.href);
+      if (typeof summary !== 'object' || summary === null) return { ok: false, reason: 'Google PageSpeed could not test this site' };
+      return { ok: true, summary };
+    } catch (e) {
+      if (e instanceof PageSpeedError && e.kind === 'rate-limited') {
+        return { ok: false, reason: 'Google PageSpeed was rate-limited; set a PageSpeed API key' };
+      }
+      return { ok: false, reason: 'Google PageSpeed could not test this site' };
+    }
+  });
+}
+
+/** A usable measurement: a finite number from 0 up to `max`. NaN, negative, infinite, huge or non-numbers are undefined. */
+export function validMetric(v: unknown, max: number): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined;
+}
+export const MAX_MS = 1e7;
+export const MAX_BYTES = 1e10;
+
+export const fmtSeconds = (ms: number): string => `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s`;
+export const fmtBytes = (b: number): string => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`);
+
+export const LAB_NOTE = 'in a lab test (one simulated mobile run by Google PageSpeed, not what every visitor sees)';
+/** Field data may be origin-level (Google falls back to the whole site when a page has too little data). */
+export const FIELD_NOTE = 'in real-visitor data reported by Google, which may describe this site overall (origin) rather than only this page';
