@@ -272,9 +272,25 @@ describe('safe fetcher: hardening', () => {
     const r = await f.fetch(`http://${hp}/`, { maxBytes: 1000 });
     expect(r.truncated).toBe(true);
     expect(r.body).toBe('');
-    // raw cap is 2000 bytes; socket buffers allow some slack but nothing close to a flood
+    // raw cap floor is 256 KB; socket buffers allow some slack but nothing close to a flood
     expect(written).toBeLessThan(5_000_000);
   });
+
+  for (const [enc, pack] of [
+    ['gzip', gzipSync],
+    ['br', brotliCompressSync],
+  ] as const) {
+    for (const max of [100, 1000, 4096]) {
+      it(`cuts a 3 MB ${enc} body at exactly maxBytes ${max}`, async () => {
+        const s = await start({ '/z': { headers: { 'content-encoding': enc }, body: pack(Buffer.alloc(3_000_000, 97)) } });
+        const f = createFetcher({ delayMs: 0, unsafeTestAllowlist: [s.hostPort] });
+        const r = await f.fetch(`${s.url}/z`, { maxBytes: max });
+        expect(r.truncated).toBe(true);
+        expect(r.body.length).toBe(max);
+        expect(r.bytes).toBe(max);
+      });
+    }
+  }
 
   it('decodes small deflate and brotli bodies', async () => {
     const s = await start({

@@ -74,6 +74,11 @@ export interface SafeFetcher {
  * 2x leaves room for incompressible-ish 1 MB bodies plus encoding overhead.
  */
 const RAW_CAP_FACTOR = 2;
+/**
+ * Floor for the raw cap, so a small per-call maxBytes cannot trip it before the decoder has produced its
+ * first output (which would return an empty body). The decoded-byte cap makes the cut whenever there is output.
+ */
+const RAW_CAP_FLOOR = 256 * 1024;
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -173,7 +178,6 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
     if (url.username !== '' || url.password !== '') {
       throw new FetchError('unsupported-target', 'Addresses with credentials are not allowed');
     }
-    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
     if (allow.has(hostPortOf(url))) return url;
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (isForbiddenHostName(url.hostname) || (isIP(host) !== 0 && isForbiddenAddress(host))) {
@@ -235,7 +239,7 @@ export function createFetcher(config: FetcherConfig = {}): SafeFetcher {
       let raw = 0;
       res.body.on('data', (c: Buffer) => {
         raw += c.length;
-        if (raw > maxBytes * RAW_CAP_FACTOR && !rawExceeded) {
+        if (raw > Math.max(maxBytes * RAW_CAP_FACTOR, RAW_CAP_FLOOR) && !rawExceeded) {
           rawExceeded = true;
           res.body.destroy();
           decoder.destroy();
