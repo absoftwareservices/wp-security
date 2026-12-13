@@ -58,7 +58,7 @@ At most one of `--json`, `--md` and `--html` can be `-`. Report files are writte
 | 0 | the audit completed |
 | 1 | unexpected internal error (a fixed message on standard error, no stack trace) |
 | 2 | usage or input error: bad flag, bad address, an address that points to a private or internal host, a bad `--vuln-index`, or a report file that could not be written |
-| 3 | not auditable or not scored: not WordPress, blocked by a firewall, unreachable, redirected to a different site, or the scan ran out of time or requests before enough checks finished to give a score. The report is still printed and says why |
+| 3 | not auditable or not scored: not WordPress, blocked by a firewall, unreachable, redirected to a different site, or the scan ran out of time or requests before all checks finished, so it has no score. The report is still printed and says why |
 
 ### Vulnerability data
 
@@ -76,9 +76,9 @@ The speed checks use the Google PageSpeed Insights API (mobile). With `--psi-key
 
 `score = max(0, 100 - 8 x critical - 3 x warning)`
 
-Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored, even when `--force` runs the checks on it: the report then says "Not scored" and why. When some checks could not run (for example with `--no-speed`, or when the request budget ran out), the score carries a note saying how many checks could not be run and are not counted in it.
+Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored, even when `--force` runs the checks on it: the report then says "Not scored" and why. When some checks could not run (for example with `--no-speed`, or when the request budget ran out), the score carries a note about the checks that were not run.
 
-A scan that is cut short by the overall time limit (180 seconds) or by the request budget is scored only if at least half of the checks it meant to run finished; otherwise the report says "Not scored" and why (and the command line exits 3). A check that reports "couldn't tell" after such a cut does not count as finished. Groups you switch off on purpose (`--no-speed`) are not counted as unfinished for this rule, but they are named in the note.
+If the scan is cut short by the overall time limit (180 seconds) or by the request budget, and any check that was meant to run did not finish, the report says "Not scored" and why, keeps the counts of what was found, and the command line exits 3: a score would hide the checks that never ran. (A check that reports "couldn't tell" after such a cut counts as not finished.) Groups you switch off on purpose (`--no-speed`) do not trigger this; the score is given, with a separate line such as "11 checks were not run (speed checks excluded)". A single check that fails or times out on its own, without a scan-wide cut, is named in the note ("N of M checks could not be run and are not counted in this score") and the score stays.
 
 The score is a rough summary to help you decide what to look at first. It is not a statement that a site is in good shape or in bad shape, and 100 does not mean nothing is wrong: it means none of the checks that could run found anything.
 

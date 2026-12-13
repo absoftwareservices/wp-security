@@ -308,7 +308,7 @@ describe('a report produced by runAudit', () => {
 });
 
 describe('final fix wave: score caveat (I-3) and hostile severity (M-1)', () => {
-  const outputs = (r: Report) => ({ text: renderText(r, { color: false, cta }), md: renderMarkdown(r, { cta }), html: load(renderHtml(r, { cta })).text() });
+  const outputs = (r: Report) => ({ text: renderText(r, { color: false, cta }), md: renderMarkdown(r, { cta }).replace(/\\/g, ''), html: load(renderHtml(r, { cta })).text() });
   const ct = (n: number, id = 'speed.lcp') => Array.from({ length: n }, (_, i) => ({ checkId: `${id}${i}`, group: 'speed' as const, reason: 'no data' }));
 
   it('a score with findings and unchecked items says the items are not counted, in every format', () => {
@@ -323,6 +323,19 @@ describe('final fix wave: score caveat (I-3) and hostile severity (M-1)', () => 
   it('uses singular wording for one item', () => {
     const r: Report = { ...sample, couldntTell: ct(1) };
     for (const [k, o] of Object.entries(outputs(r))) expect(o, k).toContain('1 item could not be checked and is not counted in this score');
+  });
+
+  it('names deliberately excluded groups on their own line, apart from checks that could not be run', () => {
+    const r: Report = { ...sample, coverage: { checksRun: 25, checksNotRun: 0, checksSkipped: 11 }, couldntTell: [{ checkId: 'speed.*', group: 'speed', reason: 'speed checks were not run in this scan' }] };
+    for (const [k, o] of Object.entries(outputs(r))) {
+      expect(o, k).toContain('11 checks were not run (speed checks excluded)');
+      expect(o, k).not.toContain('could not be run');
+    }
+    const both: Report = { ...r, coverage: { checksRun: 22, checksNotRun: 3, checksSkipped: 11 } };
+    for (const [k, o] of Object.entries(outputs(both))) {
+      expect(o, k).toContain('11 checks were not run (speed checks excluded)');
+      expect(o, k).toContain('3 of 25 checks could not be run and are not counted in this score');
+    }
   });
 
   it('says the scan was incomplete when the request budget ran out', () => {

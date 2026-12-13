@@ -174,7 +174,21 @@ describe('run: not auditable', () => {
     const report = ReportSchema.parse(JSON.parse(h.out()));
     expect(report.score.value).toBeNull();
   });
-  it('a scan that is incomplete but still scored exits 0', async () => {
+  it('a request budget that runs out mid-scan leaves no score and exits 3', async () => {
+    const inner = fakeFetcher(wp);
+    let n = 0;
+    const limited: SafeFetcher = {
+      get requestsMade() { return inner.requestsMade; },
+      fetch: (url, o) => (++n > 12 ? Promise.reject(new FetchError('budget-exhausted', 'budget')) : inner.fetch(url, o)),
+    };
+    const h = harness();
+    const code = await run([ORIGIN, '--json', '-'], h.io, deps(wp, { fetcher: limited }));
+    expect(code).toBe(3);
+    const report = ReportSchema.parse(JSON.parse(h.out()));
+    expect(report.score.value).toBeNull();
+    expect(report.couldntTell.some((c) => c.checkId === 'scan.incomplete')).toBe(true);
+  });
+  it('a scan with a deliberately excluded group is still scored and exits 0', async () => {
     const h = harness();
     expect(await run([ORIGIN, '--no-speed'], h.io, deps(wp))).toBe(0);
   });

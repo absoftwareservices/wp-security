@@ -406,7 +406,7 @@ describe('final fix wave: runner (I-1, M-2 to M-6)', () => {
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(() => ReportSchema.parse(r)).not.toThrow();
     expect(r.couldntTell.find((c) => c.checkId === 'scan.time')).toBeDefined();
-    expect(renderText(r)).toContain('Not scored: the scan ran out of time before enough checks finished');
+    expect(renderText(r)).toContain('Not scored: the scan ran out of time before all checks finished');
   });
 
   it('M-5: several findings without a subject get distinct ids', async () => {
@@ -433,7 +433,7 @@ describe('timeout and budget score rule (follow-up)', () => {
     const inner = stubFetcher(wp({ plugins: [{ slug: 'akismet', ver: '5.3', stableTag: '5.3' }] }));
     return { get requestsMade() { return inner.requestsMade; }, fetch: (url: string, o?: Parameters<typeof inner.fetch>[1]) => (url === `${O}/` ? inner.fetch(url, o) : new Promise<never>(() => {})) };
   };
-  const all = (r: Report) => [renderText(r), renderMarkdown(r), renderHtml(r).replace(/<[^>]+>/g, ' ')];
+  const all = (r: Report) => [renderText(r), renderMarkdown(r).replace(/\\/g, ''), renderHtml(r).replace(/<[^>]+>/g, ' ')];
 
   it('(a) homepage loads, then everything hangs: not scored, counts checks, never "found nothing"', async () => {
     const r = await runAudit(O, { fetcher: hangAfterHomepage(), data: fakeData(), tls, now, timeouts: { overallMs: 400 } });
@@ -442,7 +442,7 @@ describe('timeout and budget score rule (follow-up)', () => {
     expect(r.coverage).toMatchObject({ checksRun: 0, checksSkipped: 0 });
     expect(r.coverage!.checksNotRun).toBe(36);
     for (const o of all(r)) {
-      expect(o).toContain('Not scored: the scan ran out of time before enough checks finished');
+      expect(o).toContain('Not scored: the scan ran out of time before all checks finished');
       expect(o).not.toContain('found nothing to report');
       expect(o).not.toMatch(/\b100\/100/);
     }
@@ -456,26 +456,38 @@ describe('timeout and budget score rule (follow-up)', () => {
     const r = await audit(O, stubFetcher(wp(), { budget: 4 }), { checks: [okCheck, greedy('security.g1'), greedy('security.g2'), greedy('security.g3')] });
     expect(r.score.value).toBeNull();
     expect(r.coverage).toEqual({ checksRun: 1, checksNotRun: 3, checksSkipped: 0 });
-    for (const o of all(r)) expect(o).toContain('Not scored: the request budget ran out before enough checks finished');
+    for (const o of all(r)) expect(o).toContain('Not scored: the request budget ran out before all checks finished');
   });
 
-  it('(b2) with the real checks, a tiny budget still scores only what finished, with the incomplete note', async () => {
-    const r = await audit(O, stubFetcher(wp(), { budget: 6 }));
-    expect(r.score.value).not.toBeNull();
+  it.each([10, 20, 24])('(b2) the real 36 checks with a request budget of %i: any cut leaves checks unrun, so not scored', async (budget) => {
+    const r = await audit(O, stubFetcher(wp(), { budget }));
+    expect(r.score.value).toBeNull();
     expect(r.coverage!.checksNotRun).toBeGreaterThan(0);
-    expect(renderText(r)).toContain('This scan was incomplete');
+    for (const o of all(r)) {
+      expect(o).toContain('Not scored: the request budget ran out before all checks finished');
+      expect(o).not.toMatch(/\b100\/100/);
+    }
   });
 
-  it('(c) the budget runs out late (at least half completed): numeric score and an incomplete note with check counts', async () => {
+  it('(c) the budget runs out late (3 of 4 checks done): still not scored', async () => {
     const greedy = mk('security.greedy', async (ctx) => {
       for (let i = 0; i < 200; i++) await ctx.fetcher.fetch(`${O}/greedy-${i}`);
       return { findings: [] };
     });
     const warn = mk('security.warn', async () => ({ findings: [{ severity: 'warning', evidence: ['seen'] }] }));
     const r = await audit(O, stubFetcher(wp(), { budget: 40 }), { checks: [okCheck, mk('security.ok2', async () => ({ findings: [] })), warn, greedy] });
-    expect(r.score.value).toBe(97);
+    expect(r.score.value).toBeNull();
+    expect(r.score.counts.warning).toBe(1); // counts are kept
     expect(r.coverage).toEqual({ checksRun: 3, checksNotRun: 1, checksSkipped: 0 });
-    for (const o of all(r)) expect(o).toContain('This scan was incomplete: 1 of 4 checks could not be run and are not counted in this score');
+    for (const o of all(r)) expect(o).toContain('Not scored: the request budget ran out before all checks finished');
+  });
+
+  it('a check that times out on its own (no scan-wide cut) keeps the score and says how many checks could not be run', async () => {
+    const hang = mk('security.hang', () => new Promise(() => {}));
+    const r = await audit(O, stubFetcher(wp()), { checks: [okCheck, mk('security.ok2', async () => ({ findings: [{ severity: 'warning', evidence: ['seen'] }] })), hang], timeouts: { checkMs: 30 } });
+    expect(r.score.value).toBe(97);
+    expect(r.coverage).toEqual({ checksRun: 2, checksNotRun: 1, checksSkipped: 0 });
+    for (const o of all(r)) expect(o).toContain('1 of 3 checks could not be run and are not counted in this score');
   });
 
   it('(d) a normal full scan is unchanged: 100, everything ran, no caveat', async () => {
@@ -485,15 +497,19 @@ describe('timeout and budget score rule (follow-up)', () => {
     for (const o of all(r)) expect(o).not.toContain('could not be run');
   });
 
-  it('(e) --no-speed: scored, the excluded checks are skipped (not "not run") and named in the wording', async () => {
+  it('(e) --no-speed: scored; deliberate exclusions are a distinct line, not "could not be run"', async () => {
     const r = await audit(O, stubFetcher(wp()), { groups: ['security', 'search', 'upkeep'] });
     expect(r.score.value).toBe(100);
     expect(r.coverage!.checksNotRun).toBe(0);
     expect(r.coverage!.checksSkipped).toBeGreaterThan(0);
     expect(r.coverage!.checksRun + r.coverage!.checksSkipped).toBe(36);
     expect(r.couldntTell.some((c) => c.checkId === 'speed.*')).toBe(true);
-    expect(renderText(r)).not.toContain('This scan was incomplete');
-    expect(renderText(r)).toContain(`${r.coverage!.checksSkipped} of 36 checks could not be run and are not counted in this score`);
+    const n = r.coverage!.checksSkipped;
+    for (const o of all(r)) {
+      expect(o).toContain(`${n} checks were not run (speed checks excluded)`);
+      expect(o).not.toContain('could not be run');
+      expect(o).not.toContain('This scan was incomplete');
+    }
   });
 
   it('older Reports without coverage stay valid', () => {

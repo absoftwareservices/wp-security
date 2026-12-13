@@ -50,8 +50,6 @@ const TOTAL_MS = 120_000;
 const OVERALL_MS = 180_000;
 /** Safety net beyond the overall limit: a report is returned even if something ignores every inner time limit. */
 const BACKSTOP_MS = 5_000;
-/** A scan cut short by the time limit or the request budget is only scored when at least this share of the selected checks finished. */
-export const MIN_COMPLETED_FRACTION = 0.5;
 const MAX_EVIDENCE_LINES = 20;
 const MAX_FINDINGS_PER_CHECK = 100;
 const REGULAR_LANE = 4;
@@ -478,12 +476,13 @@ async function audit(
   // (it can swallow the failure), so it does not count as having completed. In an uncut scan its own reasons are its answer.
   const ranCount = results.filter((r) => r.ran && !(cut && r.couldntTell.length > 0)).length;
   const notRun = results.length - ranCount;
-  const tooFew = cut && (ranCount === 0 || ranCount / Math.max(results.length, 1) < MIN_COMPLETED_FRACTION);
+  // Ruling R14: after any time or request-budget cut, a score would hide the checks that never ran (the exposure probes among them).
+  const tooFew = cut && notRun > 0;
   if (tooFew) {
     couldntTell.unshift({
       checkId: 'scan.incomplete',
       group: 'general',
-      reason: timeHit ? 'the scan ran out of time before enough checks finished' : 'the request budget ran out before enough checks finished',
+      reason: timeHit ? 'the scan ran out of time before all checks finished' : 'the request budget ran out before all checks finished',
     });
   }
 

@@ -70,16 +70,24 @@ export function buildView(report: Report, opts: RenderOptions = {}): View {
     if (!wp) scoreNote = "Forced scan: this address doesn't look like WordPress, so this score may not apply.";
     const incomplete = report.couldntTell.some((x) => x.checkId === 'scan.budget' || x.checkId === 'scan.time');
     const cov = report.coverage;
-    const unrun = cov ? cov.checksNotRun + cov.checksSkipped : 0;
-    let caveat: string | undefined;
-    if (cov && unrun > 0) {
-      const total = cov.checksRun + unrun;
-      caveat = `${unrun} of ${total} checks could not be run and are not counted in this score.`;
-    } else if (report.couldntTell.length > 0) {
-      const n = report.couldntTell.length;
-      caveat = `${n === 1 ? '1 item could not be checked and is not counted in this score' : `${n} items could not be checked and are not counted in this score`}.`;
+    const parts: string[] = [];
+    // Groups switched off on purpose are named on their own line; they are not failures.
+    const EXCLUDED = /^(\w+) checks were not run in this scan$/;
+    const excludedEntries = report.couldntTell.filter((x) => x.checkId === `${x.group}.*` && EXCLUDED.test(x.reason));
+    if (cov && cov.checksSkipped > 0) {
+      const names = excludedEntries.map((x) => GROUP_TITLES[x.group]?.toLowerCase() ?? oneLine(x.group, 20));
+      const list = names.length === 0 ? 'some' : names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+      const n = cov.checksSkipped;
+      parts.push(`${n} check${n === 1 ? ' was' : 's were'} not run (${list} checks excluded).`);
     }
-    if (caveat) {
+    if (cov && cov.checksNotRun > 0) {
+      parts.push(`${cov.checksNotRun} of ${cov.checksRun + cov.checksNotRun} checks could not be run and are not counted in this score.`);
+    } else {
+      const n = report.couldntTell.length - (cov ? excludedEntries.length : 0);
+      if (n > 0) parts.push(`${n === 1 ? '1 item could not be checked and is not counted in this score' : `${n} items could not be checked and are not counted in this score`}.`);
+    }
+    if (parts.length > 0) {
+      let caveat = parts.join(' ');
       if (incomplete) caveat = `This scan was incomplete: ${caveat}`;
       scoreNote = scoreNote ? `${scoreNote} ${caveat}` : caveat;
     }
