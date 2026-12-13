@@ -1,0 +1,168 @@
+{
+  "00000000-0000-4000-8000-000000000001": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "title": "Example Plugin <= 1.2.3 - Authenticated Stored Cross-Site Scripting",
+    "software": [
+      {
+        "type": "plugin",
+        "name": "Example Plugin",
+        "slug": "example",
+        "affected_versions": {
+          "1.0.0 - 1.2.3": { "from_version": "1.0.0", "from_inclusive": true, "to_version": "1.2.3", "to_inclusive": true }
+        },
+        "patched": true,
+        "patched_versions": ["1.2.4"]
+      }
+    ],
+    "informational": false,
+    "description": "Long free text that the index must not keep.",
+    "references": ["https://example.org/blog/post", "https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-4000-8000-000000000001?source=api-prod"],
+    "cwe": { "id": 79, "name": "Cross-site Scripting", "description": "..." },
+    "cvss": { "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N", "score": 6.4, "rating": "High" },
+    "cve": "CVE-1998-1000",
+    "cve_link": "https://www.cve.org/CVERecord?id=CVE-1998-1000",
+    "researchers": ["Someone"],
+    "published": "2024-05-01 10:00:00",
+    "updated": "2024-05-02 10:00:00",
+    "remediation": "Update to version 1.2.4, or a newer patched version.",
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      },
+      "mitre": {
+        "notice": "Copyright 1999-2024 The MITRE Corporation",
+        "license": "CVE Usage: MITRE hereby grants you a non-exclusive, royalty-free license to use Common Vulnerabilities and Exposures (CVE) content.",
+        "license_url": "https://www.cve.org/Legal/TermsOfUse"
+      }
+    }
+  },
+  "00000000-0000-4000-8000-000000000002": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "title": "Example Theme < 2.0 - Reflected Cross-Site Scripting",
+    "software": [
+      {
+        "type": "theme",
+        "name": "Example Theme",
+        "slug": "exampletheme",
+        "affected_versions": {
+          "* - 1.9.9": { "from_version": "*", "from_inclusive": true, "to_version": "2.0", "to_inclusive": false }
+        },
+        "patched": false,
+        "patched_versions": []
+      }
+    ],
+    "informational": false,
+    "references": ["https://example.org/advisory"],
+    "cvss": { "score": 5.4, "rating": "Medium" },
+    "cve": null,
+    "published": "2024-06-01 10:00:00",
+    "remediation": "No known patch available. Please review the vulnerability's details in depth and employ mitigations.",
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      }
+    }
+  },
+  "00000000-0000-4000-8000-000000000003": {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "title": "WordPress Core 6.0 - 6.4.1 - Example Critical Issue",
+    "software": [
+      {
+        "type": "core",
+        "name": "WordPress Core",
+        "slug": "wordpress",
+        "affected_versions": {
+          "6.0 - 6.4.1": { "from_version": "6.0", "from_inclusive": true, "to_version": "6.4.1", "to_inclusive": true }
+        },
+        "patched": true,
+        "patched_versions": ["6.4.2"]
+      }
+    ],
+    "informational": false,
+    "references": [],
+    "cvss": { "score": 9.8, "rating": "Critical" },
+    "published": "2024-01-01 10:00:00",
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      }
+    }
+  },
+  "00000000-0000-4000-8000-000000000004": {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "title": "Informational Plugin Note",
+    "software": [
+      {
+        "type": "plugin",
+        "slug": "informational-plugin",
+        "affected_versions": { "* - *": { "from_version": "*", "from_inclusive": true, "to_version": "*", "to_inclusive": true } },
+        "patched_versions": []
+      }
+    ],
+    "informational": true,
+    "published": "2024-02-01 10:00:00",
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      }
+    }
+  },
+  "00000000-0000-4000-8000-000000000005": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "title": "Unpublished Plugin Record",
+    "software": [
+      {
+        "type": "plugin",
+        "slug": "unpublished-plugin",
+        "affected_versions": { "* - *": { "from_version": "*", "from_inclusive": true, "to_version": "*", "to_inclusive": true } },
+        "patched_versions": []
+      }
+    ],
+    "informational": false,
+    "published": null,
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      }
+    }
+  },
+  "00000000-0000-4000-8000-000000000006": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "title": "Plugins A and B - Missing Authorization",
+    "software": [
+      {
+        "type": "plugin",
+        "slug": "a",
+        "affected_versions": { "* - 2.0": { "from_version": "*", "from_inclusive": true, "to_version": "2.0", "to_inclusive": true } },
+        "patched_versions": ["2.0.1"]
+      },
+      {
+        "type": "plugin",
+        "slug": "b",
+        "affected_versions": { "1.0 - 1.5": { "from_version": "1.0", "from_inclusive": true, "to_version": "1.5", "to_inclusive": true } },
+        "patched_versions": ["1.6", "2.1"]
+      }
+    ],
+    "informational": false,
+    "references": ["https://example.org/a-b"],
+    "cvss": { "score": 4.3, "rating": "Medium" },
+    "published": "2024-07-01 10:00:00",
+    "copyrights": {
+      "defiant": {
+        "notice": "Copyright 2012-2024 Defiant Inc.",
+        "license": "Defiant hereby grants you a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute this software vulnerability information.",
+        "license_url": "https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/"
+      }
+    }
+  }
+}
