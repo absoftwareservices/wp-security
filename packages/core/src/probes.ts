@@ -9,16 +9,26 @@ export interface Probe {
   matches(body: string, headers: Record<string, string>): boolean;
 }
 
-const CONFIG = /DB_PASSWORD|DB_NAME/;
-const looksHtml = (body: string, headers: Record<string, string>): boolean =>
-  (headers['content-type'] ?? '').toLowerCase().includes('html') || /^\s*<(!doctype|html|head|body)/i.test(body);
+/** HTML by content type, or a body that opens like an HTML document. Judged in memory; nothing is kept. */
+export function looksHtml(body: string, headers: Record<string, string>): boolean {
+  const type = (headers['content-type'] ?? '').toLowerCase();
+  if (type.includes('html')) return true;
+  return /^[\s\uFEFF]*<(!doctype\s+html|html|head|body)\b/i.test(body.slice(0, 512));
+}
+
+/** A plain-file probe: never matches an HTML response, so a catch-all page that mentions the signature text cannot match. */
+const plain = (test: (body: string) => boolean) => (body: string, headers: Record<string, string>): boolean =>
+  !looksHtml(body, headers) && test(body);
+
+const phpSource = (body: string): boolean => /^[\s\uFEFF]*<\?php/.test(body) && /DB_(NAME|USER|PASSWORD|HOST)/.test(body);
+const sqlDump = (body: string): boolean => /^(-- (MySQL|MariaDB) dump|CREATE TABLE|INSERT INTO)/m.test(body);
 
 const config = (id: string, path: string, label: string): Probe => ({
   id,
   path,
   label,
   severity: 'critical',
-  matches: (body) => CONFIG.test(body),
+  matches: plain(phpSource),
 });
 
 /** 13 probes in fixed order, published in docs/probes.md. Each is fetched with maxBytes 4096. */
@@ -32,27 +42,27 @@ export const LEFTOVER_PROBES: Probe[] = [
     path: '.env',
     label: 'environment settings file',
     severity: 'critical',
-    matches: (body, headers) => !looksHtml(body, headers) && /^[A-Z][A-Z0-9_]*=/m.test(body),
+    matches: plain((body) => /^[A-Z][A-Z0-9_]*=/m.test(body)),
   },
-  { id: 'git-head', path: '.git/HEAD', label: 'Git repository data', severity: 'critical', matches: (body) => /^ref: refs\//.test(body) },
+  { id: 'git-head', path: '.git/HEAD', label: 'Git repository data', severity: 'critical', matches: plain((body) => /^(ref: refs\/|[0-9a-f]{40}\s*$)/.test(body)) },
   {
     id: 'debug-log',
     path: 'wp-content/debug.log',
     label: 'WordPress debug log',
     severity: 'warning',
-    matches: (body) => /^\[\d{2}-[A-Z][a-z]{2}-\d{4} /m.test(body),
+    matches: plain((body) => /^\[\d{2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}:\d{2} [A-Za-z0-9_\/+-]+\] PHP /m.test(body)),
   },
-  { id: 'backup-zip', path: 'backup.zip', label: 'site backup archive', severity: 'critical', matches: (body) => body.startsWith('PK\u0003\u0004') },
+  { id: 'backup-zip', path: 'backup.zip', label: 'site backup archive', severity: 'critical', matches: plain((body) => body.startsWith('PK\u0003\u0004')) },
   {
     id: 'backup-sql',
     path: 'backup.sql',
     label: 'database dump',
     severity: 'critical',
-    matches: (body) => /-- (MySQL|MariaDB) dump|CREATE TABLE/.test(body),
+    matches: plain(sqlDump),
   },
-  { id: 'db-sql', path: 'db.sql', label: 'database dump', severity: 'critical', matches: (body) => /-- (MySQL|MariaDB) dump|CREATE TABLE/.test(body) },
-  { id: 'phpinfo', path: 'phpinfo.php', label: 'PHP information page', severity: 'warning', matches: (body) => /PHP Version \d/.test(body) },
-  { id: 'info-php', path: 'info.php', label: 'PHP information page', severity: 'warning', matches: (body) => /PHP Version \d/.test(body) },
+  { id: 'db-sql', path: 'db.sql', label: 'database dump', severity: 'critical', matches: plain(sqlDump) },
+  { id: 'phpinfo', path: 'phpinfo.php', label: 'PHP information page', severity: 'warning', matches: (body) => /<h1[^>]*>\s*PHP Version \d[\w.+~-]*\s*<\/h1>/i.test(body) && /Loaded Configuration File|Configuration File \(php\.ini\) Path/.test(body) },
+  { id: 'info-php', path: 'info.php', label: 'PHP information page', severity: 'warning', matches: (body) => /<h1[^>]*>\s*PHP Version \d[\w.+~-]*\s*<\/h1>/i.test(body) && /Loaded Configuration File|Configuration File \(php\.ini\) Path/.test(body) },
   {
     id: 'uploads-listing',
     path: 'wp-content/uploads/',

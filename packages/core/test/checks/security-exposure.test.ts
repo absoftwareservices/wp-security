@@ -4,23 +4,29 @@ import { check as xmlrpc } from '../../src/checks/security/xmlrpc.js';
 import { LEFTOVER_PROBES } from '../../src/probes.js';
 import { FetchError } from '../../src/net/safe-fetcher.js';
 import { makeContext } from '../helpers/context.js';
+import { stubFetcher } from '../helpers/stub-fetcher.js';
+import { normalizeTarget } from '../../src/target.js';
+import type { CheckContext } from '../../src/checks/types.js';
 
 const O = 'https://example.test';
 const text = (body: string, type = 'text/plain') => ({ status: 200, headers: { 'content-type': type }, body });
 
+const PHPINFO =
+  '<!DOCTYPE html><html><head><title>phpinfo()</title></head><body><div class="center"><table><tr class="h"><td><h1 class="p">PHP Version 8.3.1</h1></td></tr></table>' +
+  '<table><tr><td class="e">Loaded Configuration File </td><td class="v">/etc/php/php.ini</td></tr></table></div></body></html>';
 const MATCHING: Record<string, { body: string; type: string; severity: 'critical' | 'warning' }> = {
-  'wp-config.php.bak': { body: "define('DB_PASSWORD', 'pw-secret-1');", type: 'text/plain', severity: 'critical' },
-  'wp-config.php~': { body: "define('DB_NAME', 'wp');", type: 'text/plain', severity: 'critical' },
-  'wp-config.old': { body: "define('DB_NAME', 'wp');", type: 'application/octet-stream', severity: 'critical' },
-  'wp-config.txt': { body: "define('DB_NAME', 'wp');", type: 'text/plain', severity: 'critical' },
+  'wp-config.php.bak': { body: "<?php\ndefine('DB_PASSWORD', 'pw-secret-1');", type: 'text/plain', severity: 'critical' },
+  'wp-config.php~': { body: "<?php\ndefine('DB_NAME', 'wp');", type: 'text/plain', severity: 'critical' },
+  'wp-config.old': { body: "<?php\ndefine('DB_NAME', 'wp');", type: 'application/octet-stream', severity: 'critical' },
+  'wp-config.txt': { body: "<?php\ndefine('DB_NAME', 'wp');", type: 'text/plain', severity: 'critical' },
   '.env': { body: 'APP_KEY=base64secret\nDB_PASSWORD=x\n', type: 'text/plain', severity: 'critical' },
   '.git/HEAD': { body: 'ref: refs/heads/main\n', type: 'text/plain', severity: 'critical' },
   'wp-content/debug.log': { body: '[12-Dec-2026 10:00:00 UTC] PHP Warning: x\n', type: 'text/plain', severity: 'warning' },
   'backup.zip': { body: 'PK\u0003\u0004rest', type: 'application/zip', severity: 'critical' },
   'backup.sql': { body: '-- MySQL dump 10.13\n', type: 'application/sql', severity: 'critical' },
   'db.sql': { body: 'CREATE TABLE wp_users (id int);', type: 'text/plain', severity: 'critical' },
-  'phpinfo.php': { body: '<html><h1>PHP Version 8.3.1</h1></html>', type: 'text/html', severity: 'warning' },
-  'info.php': { body: '<html><h1>PHP Version 8.3.1</h1></html>', type: 'text/html', severity: 'warning' },
+  'phpinfo.php': { body: PHPINFO, type: 'text/html', severity: 'warning' },
+  'info.php': { body: PHPINFO, type: 'text/html', severity: 'warning' },
   'wp-content/uploads/': {
     body: '<html><head><title>Index of /wp-content/uploads</title></head></html>',
     type: 'text/html',
@@ -129,13 +135,78 @@ describe('security.exposed-files', () => {
 
   it('reports a wp-config backup without keeping its contents', async () => {
     const ctx = await makeContext({
-      routes: { [`${O}/wp-config.php.bak`]: text("define('DB_PASSWORD', 'correct-horse-battery');") },
+      routes: { [`${O}/wp-config.php.bak`]: text("<?php\ndefine('DB_PASSWORD', 'correct-horse-battery');") },
     });
     const out = await exposedFiles.run(ctx);
     expect(out.findings).toHaveLength(1);
     const dump = JSON.stringify(out);
     expect(dump).not.toContain('correct-horse');
     expect(dump).not.toContain('define(');
+  });
+});
+
+describe('security.exposed-files soft-404 and redirects', () => {
+  const MENTIONS =
+    '<!DOCTYPE html><html><head><title>Tutorial</title></head><body><h2>PHP Version 8</h2><p>define DB_NAME in wp-config; CREATE TABLE x; INSERT INTO y; ref: refs/heads/main; DB_PASSWORD=x</p></body></html>';
+  const everyPath = (r: object) => Object.fromEntries(LEFTOVER_PROBES.map((p) => [`${O}/${p.path}`, r]));
+
+  it.each([
+    ['HTML mentioning every signature', text(MENTIONS, 'text/html; charset=UTF-8')],
+    ['HTML served as text/plain', text(MENTIONS, 'text/plain')],
+    ['JSON', text('{"DB_NAME":"x","message":"CREATE TABLE"}', 'application/json')],
+    ['an empty body', text('', 'text/html')],
+  ])('reports nothing when every path answers 200 with %s', async (_n, res) => {
+    const out = await exposedFiles.run(await makeContext({ routes: everyPath(res) }));
+    expect(out.findings).toEqual([]);
+    expect(out.couldntTell ?? []).toEqual([]);
+  });
+
+  it('reports nothing for a same-origin redirect to a login page that mentions DB_NAME', async () => {
+    const res = { ...text('<html><body>DB_NAME CREATE TABLE PHP Version 8</body></html>', 'text/html'), finalUrl: `${O}/wp-login.php`, redirects: [`${O}/wp-login.php`] };
+    const out = await exposedFiles.run(await makeContext({ routes: everyPath(res) }));
+    expect(out.findings).toEqual([]);
+    expect(out.couldntTell ?? []).toEqual([]);
+  });
+
+  it('does not take a tutorial page with a PHP Version heading for phpinfo', async () => {
+    const page = '<html><body><h1>PHP Version 8.3 released</h1><table><tr><td>Loaded Configuration File</td></tr></table></body></html>';
+    const ctx = await makeContext({ routes: { [`${O}/info.php`]: text(page, 'text/html') } });
+    expect((await exposedFiles.run(ctx)).findings).toEqual([]);
+  });
+
+  it('accepts a bare 40-hex .git/HEAD', async () => {
+    const ctx = await makeContext({ routes: { [`${O}/.git/HEAD`]: text('a'.repeat(40) + '\n') } });
+    expect((await exposedFiles.run(ctx)).findings.map((f) => f.severity)).toEqual(['critical']);
+  });
+});
+
+describe('subdirectory installs name the real path', () => {
+  async function blogContext(routes: Record<string, object>): Promise<{ ctx: CheckContext; fetcher: ReturnType<typeof stubFetcher> }> {
+    const base = await makeContext();
+    const fetcher = stubFetcher(routes);
+    return { ctx: { ...base, target: normalizeTarget(`${O}/blog/`), fetcher }, fetcher };
+  }
+
+  it('exposed-files', async () => {
+    const { ctx, fetcher } = await blogContext({ [`${O}/blog/.env`]: text('A=b\n') });
+    const out = await exposedFiles.run(ctx);
+    expect(out.findings[0]!.evidence).toEqual(['found at /blog/.env (HTTP 200, 4 bytes)']);
+    expect(out.findings[0]!.title).toContain('/blog/.env');
+    expect(fetcher.calls.every((u) => u.startsWith(`${O}/blog/`))).toBe(true);
+  });
+
+  it('user-enumeration', async () => {
+    const { ctx, fetcher } = await blogContext({ [`${O}/blog/wp-json/wp/v2/users`]: text('[{"slug":"a"}]', 'application/json') });
+    const out = await userEnumeration.run(ctx);
+    expect(out.findings[0]!.evidence.join(' ')).toContain('/blog/wp-json/wp/v2/users');
+    expect(fetcher.calls.every((u) => u.startsWith(`${O}/blog/`))).toBe(true);
+  });
+
+  it('xmlrpc', async () => {
+    const { ctx, fetcher } = await blogContext({ [`${O}/blog/xmlrpc.php`]: { status: 405, body: 'XML-RPC server accepts POST requests only.' } });
+    const out = await xmlrpc.run(ctx);
+    expect(out.findings[0]!.evidence.join(' ')).toContain('/blog/xmlrpc.php');
+    expect(fetcher.calls).toEqual([`${O}/blog/xmlrpc.php`]);
   });
 });
 

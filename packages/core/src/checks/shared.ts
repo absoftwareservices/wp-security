@@ -78,6 +78,7 @@ export function lookupFailureNote(lookups: PluginLookup[]): string | undefined {
 
 export type ProbeOutcome =
   | { kind: 'answer'; res: FetchResult }
+  | { kind: 'absent' }
   | { kind: 'unknown'; why: 'budget' | 'error' | 'rate-limited' | 'server-error' | 'left-site' };
 
 /**
@@ -85,7 +86,12 @@ export type ProbeOutcome =
  * from the audited origin (fetch error, 429, 5xx, request budget used up, redirect to another host) is 'unknown',
  * which callers report as "couldn't tell", never as "not exposed". Callers must not keep or print `res.body`.
  */
-export async function probeUrl(ctx: CheckContext, url: string, maxBytes: number): Promise<ProbeOutcome> {
+export async function probeUrl(
+  ctx: CheckContext,
+  url: string,
+  maxBytes: number,
+  opts: { allowRedirect?: boolean } = {},
+): Promise<ProbeOutcome> {
   let res: FetchResult;
   try {
     res = await ctx.fetcher.fetch(url, { maxBytes });
@@ -99,6 +105,8 @@ export async function probeUrl(ctx: CheckContext, url: string, maxBytes: number)
   }
   if (res.status === 429) return { kind: 'unknown', why: 'rate-limited' };
   if (res.status >= 500) return { kind: 'unknown', why: 'server-error' };
+  // An answer reached through a redirect is not the probed file (a login page, the homepage): never evidence of exposure.
+  if (!opts.allowRedirect && res.redirects.length > 0) return { kind: 'absent' };
   return { kind: 'answer', res };
 }
 

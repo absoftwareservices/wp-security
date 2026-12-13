@@ -31,21 +31,22 @@ export const check: Check = {
         unchecked++;
         continue;
       }
-      const r = await probeUrl(ctx, siteUrl(ctx.target, probe.path).href, PROBE_BYTES);
+      const url = siteUrl(ctx.target, probe.path);
+      const r = await probeUrl(ctx, url.href, PROBE_BYTES);
       if (r.kind === 'unknown') {
         unchecked++;
         if (r.why === 'budget') budgetOut = true;
         continue;
       }
-      if (r.res.status !== 200) continue;
+      if (r.kind === 'absent' || r.res.status !== 200) continue;
       // The body is classified in memory only; nothing derived from it besides the yes/no is kept.
       if (!probe.matches(r.res.body, r.res.headers)) continue;
       const size = r.res.truncated ? `over ${PROBE_BYTES} bytes` : `${r.res.bytes} bytes`;
       findings.push({
         severity: probe.severity,
         subject: probe.id,
-        title: `Exposed ${probe.label}: /${cleanText(probe.path, 64)}`,
-        evidence: [evidenceLine(`found at /${probe.path} (HTTP ${r.res.status}, ${size})`)],
+        title: `Exposed ${probe.label}: ${cleanText(url.pathname, 120)}`,
+        evidence: [evidenceLine(`found at ${url.pathname} (HTTP ${r.res.status}, ${size})`)],
       });
     }
 
