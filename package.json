@@ -4,10 +4,13 @@
   "version": "0.0.0",
   "packageManager": "pnpm@12.29.0",
   "license": "MIT",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "pnpm -r build",
-    "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm --filter @absoftware/wp-audit-core build && pnpm -r typecheck",
+    "test": "pnpm --filter @absoftware/wp-audit-core build && pnpm -r test",
+    "docs": "pnpm --filter @absoftware/wp-audit-core run docs"
   }
 }

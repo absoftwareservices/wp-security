@@ -24,7 +24,8 @@
     "test:live": "WP_AUDIT_LIVE=1 vitest run test/live",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
-    "schema": "tsx scripts/emit-schema.ts"
+    "schema": "tsx scripts/emit-schema.ts",
+    "docs": "tsx scripts/emit-docs.ts"
   },
   "dependencies": {
     "cheerio": "^1.2.0",

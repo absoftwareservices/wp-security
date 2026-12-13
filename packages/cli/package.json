@@ -1,7 +1,7 @@
 {
   "name": "@absoftware/wp-audit",
   "version": "0.1.0",
-  "description": "Command line WordPress audit",
+  "description": "Command line WordPress audit: scans a site from the outside and prints a plain-language report",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -14,9 +14,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "vitest run --passWithNoTests",
+    "test": "pnpm build && vitest run",
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/main.js', 0o755)\""
   },
   "dependencies": {
     "@absoftware/wp-audit-core": "workspace:*"
