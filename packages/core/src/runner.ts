@@ -50,6 +50,8 @@ const TOTAL_MS = 120_000;
 const OVERALL_MS = 180_000;
 /** Safety net beyond the overall limit: a report is returned even if something ignores every inner time limit. */
 const BACKSTOP_MS = 5_000;
+/** A scan cut short by the time limit or the request budget is only scored when at least this share of the selected checks finished. */
+export const MIN_COMPLETED_FRACTION = 0.5;
 const MAX_EVIDENCE_LINES = 20;
 const MAX_FINDINGS_PER_CHECK = 100;
 const REGULAR_LANE = 4;
@@ -138,6 +140,7 @@ function validateOutcome(check: Check, raw: unknown): Validated | undefined {
   const couldnt = raw.couldntTell === undefined ? [] : raw.couldntTell;
   if (!Array.isArray(couldnt) || couldnt.length > MAX_FINDINGS_PER_CHECK || !couldnt.every((c) => typeof c === 'string')) return undefined;
   const findings: Finding[] = [];
+  const usedIds = new Set<string>();
   const seenIds = new Map<string, number>();
   for (const d of raw.findings as unknown[]) {
     if (!isObject(d)) return undefined;
@@ -160,10 +163,13 @@ function validateOutcome(check: Check, raw: unknown): Validated | undefined {
     const subject = draft.subject === undefined ? '' : cleanText(draft.subject, 80);
     const title = draft.title === undefined ? '' : cleanText(draft.title, 200);
     const baseId = subject === '' ? check.meta.id : `${check.meta.id}:${subject}`;
-    const nth = (seenIds.get(baseId) ?? 0) + 1;
+    let nth = (seenIds.get(baseId) ?? 0) + 1;
+    let id = nth === 1 && !usedIds.has(baseId) ? baseId : `${baseId}#${Math.max(nth, 2)}`;
+    while (usedIds.has(id)) id = `${baseId}#${++nth}`; // a real subject like "a#2" must not collide with the second "a"
     seenIds.set(baseId, nth);
+    usedIds.add(id);
     findings.push({
-      id: nth === 1 ? baseId : `${baseId}#${nth}`,
+      id,
       group: check.meta.group,
       severity: draft.severity as Finding['severity'],
       title: title === '' ? check.meta.title : title,
@@ -205,6 +211,8 @@ interface CheckResult {
   check: Check;
   findings: Finding[];
   couldntTell: CouldntTell[];
+  /** False when the check timed out, failed, or never started: it did not look at anything. */
+  ran: boolean;
 }
 
 /** One entry per group and reason: several checks with the same reason become `<group>.*`. */
@@ -405,7 +413,7 @@ async function audit(
 
   const runOne = async (check: Check): Promise<CheckResult> => {
     const { group, id } = check.meta;
-    const failed = (reason: string): CheckResult => ({ check, findings: [], couldntTell: [{ checkId: id, group, reason }] });
+    const failed = (reason: string): CheckResult => ({ check, findings: [], couldntTell: [{ checkId: id, group, reason }], ran: false });
     const ms = Math.min(group === 'speed' ? limits.speedMs : limits.checkMs, deadline - Date.now());
     let result: CheckResult;
     if (ms <= 0) {
@@ -426,7 +434,7 @@ async function audit(
           v = undefined;
         }
         result = v
-          ? { check, findings: v.findings, couldntTell: v.couldntTell.map((reason) => ({ checkId: id, group, reason })) }
+          ? { check, findings: v.findings, couldntTell: v.couldntTell.map((reason) => ({ checkId: id, group, reason })), ran: true }
           : failed(R_FAILED);
       }
     }
@@ -463,10 +471,27 @@ async function audit(
   // Checks ran because they were forced, but the score is a WordPress score: not given for a site that does not look like WordPress.
   if (!detection.detected) couldntTell.unshift({ checkId: 'detect.forced', group: 'general', reason: "doesn't look like WordPress; checks were forced" });
 
+  const universe = options.checks ?? allChecks;
+  const skipped = universe.length - selected.length;
+  const cut = timeHit || tracked.budgetHit();
+  // When the scan was cut short, a check that reports couldn't-tell reasons may only have been starved of requests or time
+  // (it can swallow the failure), so it does not count as having completed. In an uncut scan its own reasons are its answer.
+  const ranCount = results.filter((r) => r.ran && !(cut && r.couldntTell.length > 0)).length;
+  const notRun = results.length - ranCount;
+  const tooFew = cut && (ranCount === 0 || ranCount / Math.max(results.length, 1) < MIN_COMPLETED_FRACTION);
+  if (tooFew) {
+    couldntTell.unshift({
+      checkId: 'scan.incomplete',
+      group: 'general',
+      reason: timeHit ? 'the scan ran out of time before enough checks finished' : 'the request budget ran out before enough checks finished',
+    });
+  }
+
   const score = computeScore(findings);
   const report = baseReport(target, snapshot, now, data.vulnIndex);
   report.wordpress = { detected: detection.detected, signals: detection.signals.map((s) => evidenceLine(s)) };
-  report.score = { value: detection.detected ? score.value : null, counts: score.counts };
+  report.score = { value: detection.detected && !tooFew ? score.value : null, counts: score.counts };
+  report.coverage = { checksRun: ranCount, checksNotRun: notRun, checksSkipped: skipped };
   report.findings = findings;
   report.couldntTell = collapse(couldntTell);
 

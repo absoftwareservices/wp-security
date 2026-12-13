@@ -16,6 +16,7 @@ import {
   TOOL_VERSION,
   type CheckGroup,
   type PageSpeedClient,
+  type AuditOptions,
   type ProgressEvent,
   type Report,
   type SafeFetcher,
@@ -43,6 +44,8 @@ export interface CliDeps {
   pageSpeed?: PageSpeedClient;
   tls?: TlsProbe;
   http?: typeof fetch;
+  /** Tests only: shortens the scan time limits. */
+  timeouts?: AuditOptions['timeouts'];
 }
 
 const CONSENT = 'By continuing you confirm: I own this site or have permission to test it.';
@@ -126,7 +129,9 @@ function cacheDirFor(env: Record<string, string | undefined>): string {
 
 const NOT_AUDITABLE = /^(access\.|detect\.wordpress$|scan\.failed$)/;
 function notAuditable(report: Report): boolean {
-  return report.couldntTell.some((c) => c.group === 'general' && NOT_AUDITABLE.test(c.checkId));
+  // scan.time / scan.incomplete count only when they left the report without a score (a scored but incomplete scan exits 0).
+  const unscored = report.score.value === null && report.couldntTell.some((c) => c.group === 'general' && /^scan\.(time|incomplete)$/.test(c.checkId));
+  return unscored || report.couldntTell.some((c) => c.group === 'general' && NOT_AUDITABLE.test(c.checkId));
 }
 
 const STAGE_LINES: Record<string, string> = {
@@ -229,6 +234,7 @@ async function runInner(argv: string[], io: CliIo, deps: CliDeps): Promise<numbe
       tls: deps.tls,
       groups,
       force: opts.force,
+      timeouts: deps.timeouts,
       now,
       onProgress,
       unsafeTestAllowlist: allow,

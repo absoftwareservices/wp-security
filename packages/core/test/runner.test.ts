@@ -247,7 +247,7 @@ describe('runAudit: checks that misbehave', () => {
   it('turns checks that cannot start before the overall time limit into couldn\'t-tell', async () => {
     const r = await audit(O, stubFetcher(wp()), { checks: [okCheck], timeouts: { totalMs: 0 } });
     expect(r.findings).toEqual([]);
-    expect(r.couldntTell[0]!.reason).toBe('the scan ran out of time before this check could run');
+    expect(r.couldntTell.find((c) => c.checkId === 'security.ok')!.reason).toBe('the scan ran out of time before this check could run');
   });
 });
 
@@ -406,7 +406,7 @@ describe('final fix wave: runner (I-1, M-2 to M-6)', () => {
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(() => ReportSchema.parse(r)).not.toThrow();
     expect(r.couldntTell.find((c) => c.checkId === 'scan.time')).toBeDefined();
-    expect(renderText(r)).toContain('This scan was incomplete');
+    expect(renderText(r)).toContain('Not scored: the scan ran out of time before enough checks finished');
   });
 
   it('M-5: several findings without a subject get distinct ids', async () => {
@@ -420,5 +420,93 @@ describe('final fix wave: runner (I-1, M-2 to M-6)', () => {
     routes[`${O}/`] = { ...routes[`${O}/`]!, finalUrl: `${O}/?${'a'.repeat(3000)}` };
     const r = await audit(O, stubFetcher(routes), { checks: [okCheck] });
     expect(r.target.finalUrl.length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe('timeout and budget score rule (follow-up)', () => {
+  const okCheck: Check = {
+    meta: { id: 'security.ok', group: 'security', title: 'Fine', why: 'Because.', fix: ['Do it.'], effort: 'about 5 minutes', canFix: true },
+    run: async () => ({ findings: [] }),
+  };
+  const mk = (id: string, run: Check['run']): Check => ({ meta: { ...okCheck.meta, id }, run });
+  const hangAfterHomepage = () => {
+    const inner = stubFetcher(wp({ plugins: [{ slug: 'akismet', ver: '5.3', stableTag: '5.3' }] }));
+    return { get requestsMade() { return inner.requestsMade; }, fetch: (url: string, o?: Parameters<typeof inner.fetch>[1]) => (url === `${O}/` ? inner.fetch(url, o) : new Promise<never>(() => {})) };
+  };
+  const all = (r: Report) => [renderText(r), renderMarkdown(r), renderHtml(r).replace(/<[^>]+>/g, ' ')];
+
+  it('(a) homepage loads, then everything hangs: not scored, counts checks, never "found nothing"', async () => {
+    const r = await runAudit(O, { fetcher: hangAfterHomepage(), data: fakeData(), tls, now, timeouts: { overallMs: 400 } });
+    expect(() => ReportSchema.parse(r)).not.toThrow();
+    expect(r.score.value).toBeNull();
+    expect(r.coverage).toMatchObject({ checksRun: 0, checksSkipped: 0 });
+    expect(r.coverage!.checksNotRun).toBe(36);
+    for (const o of all(r)) {
+      expect(o).toContain('Not scored: the scan ran out of time before enough checks finished');
+      expect(o).not.toContain('found nothing to report');
+      expect(o).not.toMatch(/\b100\/100/);
+    }
+  });
+
+  it('(b) the budget runs out early (fewer than half of the checks finish): not scored', async () => {
+    const greedy = (id: string) => mk(id, async (ctx) => {
+      for (let i = 0; i < 50; i++) await ctx.fetcher.fetch(`${O}/g-${i}`);
+      return { findings: [] };
+    });
+    const r = await audit(O, stubFetcher(wp(), { budget: 4 }), { checks: [okCheck, greedy('security.g1'), greedy('security.g2'), greedy('security.g3')] });
+    expect(r.score.value).toBeNull();
+    expect(r.coverage).toEqual({ checksRun: 1, checksNotRun: 3, checksSkipped: 0 });
+    for (const o of all(r)) expect(o).toContain('Not scored: the request budget ran out before enough checks finished');
+  });
+
+  it('(b2) with the real checks, a tiny budget still scores only what finished, with the incomplete note', async () => {
+    const r = await audit(O, stubFetcher(wp(), { budget: 6 }));
+    expect(r.score.value).not.toBeNull();
+    expect(r.coverage!.checksNotRun).toBeGreaterThan(0);
+    expect(renderText(r)).toContain('This scan was incomplete');
+  });
+
+  it('(c) the budget runs out late (at least half completed): numeric score and an incomplete note with check counts', async () => {
+    const greedy = mk('security.greedy', async (ctx) => {
+      for (let i = 0; i < 200; i++) await ctx.fetcher.fetch(`${O}/greedy-${i}`);
+      return { findings: [] };
+    });
+    const warn = mk('security.warn', async () => ({ findings: [{ severity: 'warning', evidence: ['seen'] }] }));
+    const r = await audit(O, stubFetcher(wp(), { budget: 40 }), { checks: [okCheck, mk('security.ok2', async () => ({ findings: [] })), warn, greedy] });
+    expect(r.score.value).toBe(97);
+    expect(r.coverage).toEqual({ checksRun: 3, checksNotRun: 1, checksSkipped: 0 });
+    for (const o of all(r)) expect(o).toContain('This scan was incomplete: 1 of 4 checks could not be run and are not counted in this score');
+  });
+
+  it('(d) a normal full scan is unchanged: 100, everything ran, no caveat', async () => {
+    const r = await audit(O, stubFetcher(wp()));
+    expect(r.score.value).toBe(100);
+    expect(r.coverage).toEqual({ checksRun: 36, checksNotRun: 0, checksSkipped: 0 });
+    for (const o of all(r)) expect(o).not.toContain('could not be run');
+  });
+
+  it('(e) --no-speed: scored, the excluded checks are skipped (not "not run") and named in the wording', async () => {
+    const r = await audit(O, stubFetcher(wp()), { groups: ['security', 'search', 'upkeep'] });
+    expect(r.score.value).toBe(100);
+    expect(r.coverage!.checksNotRun).toBe(0);
+    expect(r.coverage!.checksSkipped).toBeGreaterThan(0);
+    expect(r.coverage!.checksRun + r.coverage!.checksSkipped).toBe(36);
+    expect(r.couldntTell.some((c) => c.checkId === 'speed.*')).toBe(true);
+    expect(renderText(r)).not.toContain('This scan was incomplete');
+    expect(renderText(r)).toContain(`${r.coverage!.checksSkipped} of 36 checks could not be run and are not counted in this score`);
+  });
+
+  it('older Reports without coverage stay valid', () => {
+    const r = ReportSchema.parse({ ...JSON.parse(JSON.stringify({ schemaVersion: 1, tool: { name: 'x', version: '1' }, target: { url: 'a', finalUrl: 'a' }, scannedAt: 'x', wordpress: { detected: true, signals: [] }, score: { value: 100, counts: { critical: 0, warning: 0, info: 0 } }, findings: [], couldntTell: [], detected: [], caching: [], notes: [], dataFreshness: {} })) });
+    expect(r.coverage).toBeUndefined();
+  });
+
+  it('duplicate-id suffixes cannot collide with a real subject', async () => {
+    const f = (subject?: string) => ({ severity: 'info' as const, evidence: ['x'], ...(subject ? { subject } : {}) });
+    const dup = mk('security.dup', async () => ({ findings: [f('a#2'), f('a'), f('a'), f('a')] }));
+    const r = await audit(O, stubFetcher(wp()), { checks: [dup] });
+    const ids = r.findings.map((x) => x.id);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids).toEqual(expect.arrayContaining(['security.dup:a', 'security.dup:a#2']));
   });
 });

@@ -71,5 +71,10 @@
   ],
   "dataFreshness": {
     "vulnerabilityIndexUpdatedAt": "2026-12-11T00:00:00Z"
+  },
+  "coverage": {
+    "checksRun": 36,
+    "checksNotRun": 0,
+    "checksSkipped": 0
   }
 }

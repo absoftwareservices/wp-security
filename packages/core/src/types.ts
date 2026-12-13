@@ -55,6 +55,14 @@ export const ReportSchema = z.object({
   caching: z.array(z.string()),
   notes: z.array(z.string()),
   dataFreshness: z.object({ vulnerabilityIndexUpdatedAt: z.string().optional() }),
+  /** How many checks ran to completion. Optional: Reports written before this field existed stay valid. */
+  coverage: z
+    .object({
+      checksRun: z.number(), // ran to completion (a check may still list its own couldn't-tell reasons)
+      checksNotRun: z.number(), // selected but timed out, failed, or had no time or requests left
+      checksSkipped: z.number(), // left out on purpose (a group switched off, e.g. --no-speed)
+    })
+    .optional(),
 });
 
 export type Severity = z.infer<typeof SeveritySchema>;

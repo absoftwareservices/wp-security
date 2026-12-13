@@ -165,6 +165,19 @@ describe('run: not auditable', () => {
     expect(h.err()).not.toMatch(/did not run/);
     expect(report.findings.length + report.couldntTell.length).toBeGreaterThan(1);
   });
+  it('a scan that ran out of time before it could check anything exits 3 with no score', async () => {
+    const inner = fakeFetcher(wp);
+    const hanging: SafeFetcher = { get requestsMade() { return inner.requestsMade; }, fetch: (url, o) => (url === `${ORIGIN}/` ? inner.fetch(url, o) : new Promise<never>(() => {})) };
+    const h = harness();
+    const code = await run([ORIGIN, '--json', '-'], h.io, deps(wp, { fetcher: hanging, timeouts: { overallMs: 300 } }));
+    expect(code).toBe(3);
+    const report = ReportSchema.parse(JSON.parse(h.out()));
+    expect(report.score.value).toBeNull();
+  });
+  it('a scan that is incomplete but still scored exits 0', async () => {
+    const h = harness();
+    expect(await run([ORIGIN, '--no-speed'], h.io, deps(wp))).toBe(0);
+  });
   it('a firewall challenge exits 3 and names the block', async () => {
     const h = harness();
     const code = await run([ORIGIN], h.io, deps({ [`${ORIGIN}/`]: { status: 403, body: '<html><title>Attention Required! | Cloudflare</title></html>', headers: { 'content-type': 'text/html' } } }));

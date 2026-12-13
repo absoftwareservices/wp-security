@@ -68,11 +68,19 @@ export function buildView(report: Report, opts: RenderOptions = {}): View {
   } else {
     scoreLine = `${Math.round(report.score.value)}/100`;
     if (!wp) scoreNote = "Forced scan: this address doesn't look like WordPress, so this score may not apply.";
-    const n = report.couldntTell.length;
-    if (n > 0) {
-      const incomplete = report.couldntTell.some((x) => x.checkId === 'scan.budget' || x.checkId === 'scan.time');
-      const items = n === 1 ? '1 item could not be checked and is not counted in this score' : `${n} items could not be checked and are not counted in this score`;
-      const caveat = incomplete ? `This scan was incomplete: ${items}.` : `${items[0]!.toUpperCase()}${items.slice(1)}.`;
+    const incomplete = report.couldntTell.some((x) => x.checkId === 'scan.budget' || x.checkId === 'scan.time');
+    const cov = report.coverage;
+    const unrun = cov ? cov.checksNotRun + cov.checksSkipped : 0;
+    let caveat: string | undefined;
+    if (cov && unrun > 0) {
+      const total = cov.checksRun + unrun;
+      caveat = `${unrun} of ${total} checks could not be run and are not counted in this score.`;
+    } else if (report.couldntTell.length > 0) {
+      const n = report.couldntTell.length;
+      caveat = `${n === 1 ? '1 item could not be checked and is not counted in this score' : `${n} items could not be checked and are not counted in this score`}.`;
+    }
+    if (caveat) {
+      if (incomplete) caveat = `This scan was incomplete: ${caveat}`;
       scoreNote = scoreNote ? `${scoreNote} ${caveat}` : caveat;
     }
   }
@@ -113,7 +121,7 @@ export function buildView(report: Report, opts: RenderOptions = {}): View {
 
   const hasFindings = report.findings.length > 0;
   let noFindingsNote: string | null = null;
-  if (!hasFindings && report.score.value !== null) {
+  if (!hasFindings && report.score.value !== null && report.coverage?.checksRun !== 0) {
     noFindingsNote =
       report.couldntTell.length === 0
         ? 'The checks that ran found nothing to report.'

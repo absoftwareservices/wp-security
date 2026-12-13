@@ -46,7 +46,7 @@ An address without a scheme (`example.com`) is treated as `https://`. The report
 | `--no-speed` | skip the PageSpeed checks; nothing is sent to Google |
 | `--psi-key <key>` | your PageSpeed Insights key. Prefer the `PAGESPEED_API_KEY` variable: command line arguments can be seen by other users of the same machine. The flag wins over the variable |
 | `--vuln-index <file or https address>` | vulnerability index to use (see below) |
-| `--force` | run the WordPress checks even if the address does not look like WordPress (the report is then not scored) |
+| `--force` | run the WordPress checks even if the address does not look like WordPress (the report is then not scored, and the exit code is still 0 because the checks completed) |
 | `-h`, `--help` / `--version` | help / version |
 
 At most one of `--json`, `--md` and `--html` can be `-`. Report files are written to a temporary file and then renamed into place; a symbolic link at the target path is replaced, not followed.
@@ -58,7 +58,7 @@ At most one of `--json`, `--md` and `--html` can be `-`. Report files are writte
 | 0 | the audit completed |
 | 1 | unexpected internal error (a fixed message on standard error, no stack trace) |
 | 2 | usage or input error: bad flag, bad address, an address that points to a private or internal host, a bad `--vuln-index`, or a report file that could not be written |
-| 3 | not auditable: not WordPress, blocked by a firewall, unreachable, or redirected to a different site. The report is still printed and says why |
+| 3 | not auditable or not scored: not WordPress, blocked by a firewall, unreachable, redirected to a different site, or the scan ran out of time or requests before enough checks finished to give a score. The report is still printed and says why |
 
 ### Vulnerability data
 
@@ -76,7 +76,9 @@ The speed checks use the Google PageSpeed Insights API (mobile). With `--psi-key
 
 `score = max(0, 100 - 8 x critical - 3 x warning)`
 
-Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored, even when `--force` runs the checks on it: the report then says "Not scored" and why. When some checks could not run (for example with `--no-speed`, or when the request budget ran out), the score carries a note saying how many items were not checked and are not counted in it.
+Each open finding counts by severity: critical 8 points, warning 3, info 0. Items under "Couldn't tell" do not count either way: they were not checked, and they are not a pass. Three critical findings and six warnings give 100 - 24 - 18 = 58. A page that does not look like WordPress is not scored, even when `--force` runs the checks on it: the report then says "Not scored" and why. When some checks could not run (for example with `--no-speed`, or when the request budget ran out), the score carries a note saying how many checks could not be run and are not counted in it.
+
+A scan that is cut short by the overall time limit (180 seconds) or by the request budget is scored only if at least half of the checks it meant to run finished; otherwise the report says "Not scored" and why (and the command line exits 3). A check that reports "couldn't tell" after such a cut does not count as finished. Groups you switch off on purpose (`--no-speed`) are not counted as unfinished for this rule, but they are named in the note.
 
 The score is a rough summary to help you decide what to look at first. It is not a statement that a site is in good shape or in bad shape, and 100 does not mean nothing is wrong: it means none of the checks that could run found anything.
 

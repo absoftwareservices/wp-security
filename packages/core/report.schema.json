@@ -289,6 +289,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "checksRun": {
+          "type": "number"
+        },
+        "checksNotRun": {
+          "type": "number"
+        },
+        "checksSkipped": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "checksRun",
+        "checksNotRun",
+        "checksSkipped"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
