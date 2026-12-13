@@ -117,3 +117,18 @@ export function snapshotBlockNote(ctx: CheckContext): string | undefined {
   if (s.unreachable) return evidenceLine(`the homepage could not be read (${cleanText(s.unreachable, 120)}), so nothing could be checked`);
   return undefined;
 }
+
+/** The homepage's final URL when it parses, else undefined (callers treat that as "couldn't tell"). */
+export function finalUrlOf(ctx: CheckContext): URL | undefined {
+  try {
+    return new URL(ctx.snapshot.finalUrl);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Response header by lowercase name from the homepage snapshot. Values are hostile text: clean before printing. */
+export function snapshotHeader(ctx: CheckContext, name: string): string | undefined {
+  const v = ctx.snapshot.headers[name.toLowerCase()];
+  return typeof v === 'string' ? v : undefined;
+}
