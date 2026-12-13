@@ -2,6 +2,7 @@ import type { DetectedExtension } from '../detect/extensions.js';
 import type { DirectoryEntry } from '../data/wporg.js';
 import { mapLimit } from '../util/map-limit.js';
 import type { CheckContext } from './types.js';
+import { siteUrl } from '../target.js';
 import { FetchError, type FetchResult } from '../net/safe-fetcher.js';
 import { PageSpeedError, type PageSpeedSummary } from '../data/pagespeed.js';
 
@@ -31,7 +32,7 @@ export const noun = (n: number, word: string): string => `${n} ${word}${n === 1 
 export const isPlaceholder = (e: DetectedExtension): boolean => e.slug.startsWith('(');
 
 /** How many extensions a placeholder stands for: its reason starts with a count ("3 plugin folders ...", "5 more plugins ..."), else 1. */
-function placeholderCount(e: DetectedExtension): number {
+export function placeholderCount(e: DetectedExtension): number {
   const m = /^(\d{1,6})\s/.exec(e.unresolvedReason ?? '');
   return m ? Number(m[1]) : 1;
 }
@@ -177,3 +178,35 @@ export const fmtBytes = (b: number): string => (b >= 1024 * 1024 ? `${(b / (1024
 export const LAB_NOTE = 'in a lab test (one simulated mobile run by Google PageSpeed, not what every visitor sees)';
 /** Field data may be origin-level (Google falls back to the whole site when a page has too little data). */
 export const FIELD_NOTE = 'in real-visitor data reported by Google, which may describe this site overall (origin) rather than only this page';
+
+// ---- Search helpers ---------------------------------------------------------------------------
+
+/** robots.txt answer: status 0 means no usable answer (failure, 429, 5xx, budget, left the site): "couldn't tell". */
+export interface RobotsAnswer {
+  status: number;
+  body: string;
+}
+const ROBOTS_BYTES = 200_000;
+
+/** robots.txt from the HOST ROOT (not the install folder), fetched once per scan (memo key 'robots'). Never throws. */
+export function getRobots(ctx: CheckContext): Promise<RobotsAnswer> {
+  return ctx.memo<RobotsAnswer>('robots', async () => {
+    const r = await probeUrl(ctx, new URL('/robots.txt', ctx.target.url).href, ROBOTS_BYTES);
+    if (r.kind === 'unknown') return { status: 0, body: '' };
+    // A same-origin redirect is not the robots file.
+    if (r.kind === 'absent') return { status: 404, body: '' };
+    return { status: r.res.status, body: r.res.body.slice(0, ROBOTS_BYTES) };
+  });
+}
+
+/** A made-up path inside the install folder that no real page should have. */
+export const NOT_FOUND_PATH = 'wp-audit-not-found-probe-7f3a9c';
+
+/** Status for a path that should not exist (memo key 'not-found'). 0 = no usable answer (failure, 429, 5xx, redirect, budget). */
+export function getNotFound(ctx: CheckContext): Promise<{ status: number }> {
+  return ctx.memo<{ status: number }>('not-found', async () => {
+    const r = await probeUrl(ctx, siteUrl(ctx.target, NOT_FOUND_PATH).href, 4096, { allowRedirect: true });
+    if (r.kind !== 'answer' || r.res.redirects.length > 0) return { status: 0 };
+    return { status: r.res.status };
+  });
+}

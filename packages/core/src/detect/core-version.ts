@@ -47,6 +47,11 @@ async function fetchText(
   }
 }
 
+/** The site feed text (memo key 'feed' in detection and in checks), or undefined when it did not answer 200. */
+export function fetchFeedText(fetcher: SafeFetcher, target: Target): Promise<string | undefined> {
+  return fetchText(fetcher, siteUrl(target, 'feed/').href);
+}
+
 function fromGenerator($: SiteSnapshot['$']): string | undefined {
   let found: string | undefined;
   $('meta[name]').each((_i, el) => {
@@ -75,7 +80,7 @@ export async function detectCoreVersion(deps: {
   if (gen) return hit(gen, 'generator', 'exact');
 
   tried.push('feed');
-  const feed = await memo('feed', () => fetchText(fetcher, siteUrl(target, 'feed/').href));
+  const feed = await memo('feed', () => fetchFeedText(fetcher, target));
   const fm = feed ? /<generator>\s*https?:\/\/wordpress\.org\/\?v=([^<\s]{1,64})\s*<\/generator>/i.exec(feed) : null;
   if (fm && isValidVersion(fm[1])) return hit(fm[1], 'feed', 'exact');
 

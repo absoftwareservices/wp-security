@@ -25,6 +25,17 @@ import { check as speedRenderBlocking } from './speed/render-blocking.js';
 import { check as speedCompression } from './speed/compression.js';
 import { check as speedCachingHeaders } from './speed/caching-headers.js';
 import { check as speedPluginBloat } from './speed/plugin-bloat.js';
+import { check as searchNoindex } from './search/noindex.js';
+import { check as searchRobots } from './search/robots.js';
+import { check as searchSitemap } from './search/sitemap.js';
+import { check as searchTitleMeta } from './search/title-meta.js';
+import { check as searchH1Canonical } from './search/h1-canonical.js';
+import { check as searchRedirectConsistency } from './search/redirect-consistency.js';
+import { check as searchNotFoundStatus } from './search/not-found-status.js';
+import { check as upkeepCopyrightYear } from './upkeep/copyright-year.js';
+import { check as upkeepRecentPosts } from './upkeep/recent-posts.js';
+import { check as upkeepThemeAbandoned } from './upkeep/theme-abandoned.js';
+import { check as upkeepManyPlugins } from './upkeep/many-plugins.js';
 
 /** Every check module exports exactly one `check`; later tasks add theirs here. */
-export const allChecks: Check[] = [coreOutdated, pluginOutdated, pluginClosed, pluginAbandoned, vulnerableComponent, userEnumeration, xmlrpc, exposedFiles, phpVersion, httpsRedirect, certificate, hsts, mixedContent, headers, speedPerformanceScore, speedLcp, speedCls, speedResponsiveness, speedTtfb, speedPageWeight, speedImages, speedRenderBlocking, speedCompression, speedCachingHeaders, speedPluginBloat];
+export const allChecks: Check[] = [coreOutdated, pluginOutdated, pluginClosed, pluginAbandoned, vulnerableComponent, userEnumeration, xmlrpc, exposedFiles, phpVersion, httpsRedirect, certificate, hsts, mixedContent, headers, speedPerformanceScore, speedLcp, speedCls, speedResponsiveness, speedTtfb, speedPageWeight, speedImages, speedRenderBlocking, speedCompression, speedCachingHeaders, speedPluginBloat, searchNoindex, searchRobots, searchSitemap, searchTitleMeta, searchH1Canonical, searchRedirectConsistency, searchNotFoundStatus, upkeepCopyrightYear, upkeepRecentPosts, upkeepThemeAbandoned, upkeepManyPlugins];

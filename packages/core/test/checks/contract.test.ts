@@ -6,6 +6,10 @@ describe('check contract', () => {
     expect(new Set(CATALOGUE_IDS).size).toBe(36);
   });
 
+  it('registers exactly the catalogue ids', () => {
+    expect(allChecks.map((c) => c.meta.id).sort()).toEqual([...CATALOGUE_IDS].sort());
+  });
+
   it('has unique ids', () => {
     const ids = allChecks.map((c) => c.meta.id);
     expect(new Set(ids).size).toBe(ids.length);
