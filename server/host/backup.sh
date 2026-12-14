@@ -9,7 +9,8 @@
 # Environment (put it in /etc/wp-audit/backup.env, root, mode 0600; see server/gcp.md)
 #   BACKUP_REMOTE         required. rclone destination, "<remote>:<bucket>/<path>", for the
 #                         remote named "backup" below: backup:your-bucket/wp-audit
-#   RCLONE_CONFIG_BACKUP_TYPE                   google cloud storage   (or: s3)
+#   RCLONE_CONFIG_BACKUP_TYPE                   "google cloud storage"   (or: s3). QUOTE IT: this file is
+#                                               sourced by sh, and an unquoted space breaks the assignment.
 #   RCLONE_CONFIG_BACKUP_SERVICE_ACCOUNT_FILE   /etc/wp-audit/backup-sa.json  (GCS key file, root 0600)
 #   RCLONE_CONFIG_BACKUP_BUCKET_POLICY_ONLY     true
 #   For an S3-compatible remote instead: RCLONE_CONFIG_BACKUP_TYPE=s3, ..._PROVIDER, ..._ACCESS_KEY_ID,

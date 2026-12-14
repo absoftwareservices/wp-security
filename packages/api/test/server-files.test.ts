@@ -346,6 +346,31 @@ describe('backup.sh', () => {
   });
 });
 
+describe('backup.env example (sourced by sh)', () => {
+  const gcp = read('server/gcp.md');
+  const fences = [...gcp.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1] as string).filter((b) => b.includes('BACKUP_REMOTE='));
+  const assignments = fences.flatMap((b) => b.split('\n').map((l) => l.trim()).filter((l) => /^[A-Z][A-Z0-9_]*=/.test(l)));
+  it('finds the backup.env block', () => {
+    expect(fences.length).toBeGreaterThan(0);
+    expect(assignments.length).toBeGreaterThan(2);
+  });
+  it('quotes every value that contains a space', () => {
+    for (const l of assignments) {
+      const value = l.slice(l.indexOf('=') + 1);
+      if (/\s/.test(value)) expect(value, l).toMatch(/^(".*"|'.*')$/);
+    }
+  });
+  it('quotes the google cloud storage type wherever it is shown with a space', () => {
+    for (const f of ['server/gcp.md', 'server/host/backup.sh', 'server/.env.example']) {
+      for (const l of read(f).split('\n')) {
+        const m = /RCLONE_CONFIG_BACKUP_TYPE=(\S.*)$/.exec(l);
+        if (m && /google cloud storage/.test(l)) expect(m[1], l).toMatch(/^"google cloud storage"/);
+      }
+    }
+    expect(gcp).toContain('RCLONE_CONFIG_BACKUP_TYPE="google cloud storage"');
+  });
+});
+
 describe('load-secrets.sh (mode B)', () => {
   const text = read('server/host/load-secrets.sh');
   const body = code('server/host/load-secrets.sh').join('\n');

@@ -226,7 +226,7 @@ gcloud iam service-accounts keys create backup-sa.json \
 
   ```
   BACKUP_REMOTE=backup:<your-backup-bucket>/wp-audit
-  RCLONE_CONFIG_BACKUP_TYPE=google cloud storage
+  RCLONE_CONFIG_BACKUP_TYPE="google cloud storage"
   RCLONE_CONFIG_BACKUP_SERVICE_ACCOUNT_FILE=/etc/wp-audit/backup-sa.json
   RCLONE_CONFIG_BACKUP_BUCKET_POLICY_ONLY=true
   # optional, encrypts before upload: BACKUP_AGE_RECIPIENT=age1...
