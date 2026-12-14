@@ -12,8 +12,8 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 
 | Method | Path | Purpose | Notable statuses |
 |---|---|---|---|
-| POST | `/scan` | Start a scan. Body `{ "url": string, "consent": true, "botToken": string }`. Returns `{ "id" }`; a scan of the same URL inside the cache window returns `{ "id", "cached": true }` | 202 started, 200 cached, 400 bad address or no consent (a private, loopback or otherwise internal address gets the same "That address can't be scanned"), 403 bot check failed, 429 limit (with `Retry-After`), 503 busy (with `Retry-After`) |
-| GET | `/scan/:id` | Scan status: `queued` (with position), `running` (stage, checks done), `done` (summary: score, counts, top 3 findings with all their fields, notes, data freshness) or `failed` | 200, 404 unknown id |
+| POST | `/scan` | Start a scan. Body `{ "url": string, "consent": true, "botToken": string }`. Returns `{ "id" }`; a scan of the same URL inside the cache window returns `{ "id", "cached": true }` | 202 started, 200 cached, 400 bad address or no consent (a private, loopback or otherwise internal address gets the same "That address can't be scanned"), 403 bot check failed, 429 limit (with `Retry-After` and body `retryAfterSeconds`, the same number), 503 busy (same two) |
+| GET | `/scan/:id` | Scan status: `queued` (with position), `running` (stage, checks done), `done` (summary: score, counts, top 3 findings with all their fields, notes, data freshness, `outsideLimits`: the engine's note on what an outside scan cannot see, and, only when `score` is null, `notScored: { reason, checkId }`: why nothing was scored, in the engine's own words, for example `access.blocked`, `access.unreachable`, `detect.wordpress`, `scan.time`) or `failed` | 200, 404 unknown id |
 | POST | `/scan/:id/email` | Ask for the full report by email. Body `{ "email": string }`. The answer is the same whether or not the address asked before | 202, 400 bad address, 404 unknown or unfinished scan, 429 limit |
 | GET | `/report/:token` | The full report as JSON, from the private link in the email | 200, 404 for a guessed, expired, deleted or foreign token (always the same answer) |
 | GET | `/report/:token.html` | The same report as a plain HTML page (core's renderer) | 200, 404 as above |
@@ -23,7 +23,7 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 | GET | `/healthz` | Liveness and vulnerability-data freshness | 200, 503 when a Wordfence key is configured and the snapshot is older than 3 days |
 | GET | `/vuln-index.json` | The slim vulnerability index, **off by default** (`PUBLIC_VULN_INDEX=false`) | 200 when enabled, 404 otherwise |
 
-Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE.
+Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE, and may read the `Retry-After` response header (exposed through `Access-Control-Expose-Headers`).
 
 **The emailed report link returns JSON unless `REPORT_PAGE_URL` is set.** Without it the link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. Set `REPORT_PAGE_URL` to the website's report page (`https://absoftwareservices.com/wordpress-check/report`) so the link becomes `REPORT_PAGE_URL#<token>`: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
 

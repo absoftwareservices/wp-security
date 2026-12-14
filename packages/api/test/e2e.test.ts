@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildIndex,
   createFetcher,
+  OUTSIDE_LIMITS,
   runAudit,
   type AuditData,
   type Report,
@@ -269,6 +270,7 @@ describe('end to end: the whole user journey', () => {
     expect(res.statusCode).toBe(200);
     const s = res.json() as { status: string; summary: { score: number; counts: Record<string, number>; top: { id: string; title: string; evidence?: unknown }[]; totalFindings: number } };
     expect(s.status).toBe('done');
+    expect((s.summary as unknown as { outsideLimits: string }).outsideLimits).toBe(OUTSIDE_LIMITS);
     expect(typeof s.summary.score).toBe('number');
     expect(s.summary.score).toBeLessThan(100);
     expect(s.summary.counts.critical).toBeGreaterThanOrEqual(1);

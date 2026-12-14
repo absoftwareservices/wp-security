@@ -73,6 +73,8 @@ describe('POST /scan/:id/email', () => {
     const res = await ask(h, id, 'x@example.org', '203.0.113.99');
     expect(res.statusCode).toBe(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    expect(res.json().retryAfterSeconds).toBe(Number(res.headers['retry-after']));
+    expect(res.json().error).toBe('rate_limited');
     expect(h.mailer.sent).toHaveLength(3);
   });
 

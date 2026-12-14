@@ -64,7 +64,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   // Registered before any route, so it applies to every response.
   // DELETE is listed because the report page deletes a report from the website's origin.
-  void app.register(cors, { origin: [config.websiteOrigin], methods: ['GET', 'HEAD', 'POST', 'DELETE'] });
+  void app.register(cors, {
+    origin: [config.websiteOrigin],
+    methods: ['GET', 'HEAD', 'POST', 'DELETE'],
+    // The page reads Retry-After from 429 and 503 answers; without this the browser hides it.
+    exposedHeaders: ['Retry-After'],
+  });
 
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');

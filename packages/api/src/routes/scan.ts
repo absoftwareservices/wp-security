@@ -20,11 +20,11 @@ export function scanRoutes(app: FastifyInstance, service: ScanService): void {
         return reply.code(403).send({ error: 'bot_check_failed', message: 'The bot check did not pass' });
       case 'rate_limited': {
         const retryAfterSec = res.retryAfterSec ?? 60;
-        return reply.code(429).header('retry-after', String(retryAfterSec)).send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSec });
+        return reply.code(429).header('retry-after', String(retryAfterSec)).send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSeconds: retryAfterSec });
       }
       case 'busy': {
         const retryAfterSec = res.retryAfterSec ?? 120;
-        return reply.code(503).header('retry-after', String(retryAfterSec)).send({ error: 'busy', message: 'busy, try again in a few minutes' });
+        return reply.code(503).header('retry-after', String(retryAfterSec)).send({ error: 'busy', message: 'busy, try again in a few minutes', retryAfterSeconds: retryAfterSec });
       }
     }
   });
