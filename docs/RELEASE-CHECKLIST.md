@@ -27,4 +27,6 @@ Internal. This lists what has NOT been checked against the real world yet. The a
 - [ ] `pnpm install && pnpm build && pnpm typecheck && pnpm test`
 - [ ] `pnpm docs` leaves no diff
 - [ ] Refresh `PHP_BRANCHES` (every November)
-- [ ] Check the Wordfence terms link and notices in the README are still current
+- [ ] Check the Wordfence Intelligence terms in THIRD-PARTY-NOTICES.md and the README are still current (<https://www.wordfence.com/threat-intel/> and <https://www.wordfence.com/terms-of-service/>). The terms say Defiant may change them; if they did, update the text. The README links were checked against the terms text we were given; Wordfence's site blocked automated checks, so open the links in a browser once.
+- [ ] Wordfence licence: any published package or hosted file that contains Wordfence data or a vulnerability index built from it must ship Defiant's copyright notice and the full terms (THIRD-PARTY-NOTICES.md) with it. The npm packages currently ship only `dist`, so add THIRD-PARTY-NOTICES.md to each package's `files` (copy it in at build time) before publishing, and to any published vulnerability index.
+- [ ] Never commit or ship a Wordfence API key. The web service holds its own key on the server; it must not be shared, sold or passed to users.

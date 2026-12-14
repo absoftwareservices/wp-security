@@ -2,6 +2,8 @@
 
 Audit a WordPress site from the outside and get a scored, plain-language report: security, speed, search visibility and upkeep, with the evidence for every finding and what to do about it.
 
+> **Vulnerability data by Wordfence.** Known-vulnerability checks use the [Wordfence Intelligence](https://www.wordfence.com/threat-intel/) database, provided free by Defiant, Inc., the makers of [Wordfence](https://www.wordfence.com/). See [Vulnerability data: attribution and licence](#vulnerability-data-attribution-and-licence) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 It looks at what any visitor or polite crawler could request: the homepage, a short fixed list of public paths, and public APIs. It never logs in, never submits a form, never sends a payload.
 
 ## Quick start
@@ -118,7 +120,13 @@ Run this only against sites you own or have permission to test. The command line
 
 ## Vulnerability data: attribution and licence
 
-Vulnerability information comes from the Wordfence Intelligence vulnerability database. Copyright Defiant Inc. (the makers of Wordfence). Use of the data is subject to the Wordfence Intelligence Terms and Conditions: <https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/>. Every vulnerability shown links to its Wordfence record and carries the notices the feed requires.
+Vulnerability information comes from [Wordfence Intelligence](https://www.wordfence.com/threat-intel/), a vulnerability database provided at no fee by Defiant, Inc., the makers of [Wordfence](https://www.wordfence.com/). Copyright Defiant, Inc. This project is not made, endorsed or supported by Wordfence or Defiant.
+
+- The data is used under the Wordfence Intelligence Terms and Conditions, which form part of the [Wordfence Terms of Service](https://www.wordfence.com/terms-of-service/). The full text we received them under is reproduced in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). If the online terms differ, the online terms apply.
+- Every vulnerability in a report links to its Wordfence record and carries the notices the feed requires.
+- Any copy of the data or of a vulnerability index built from it, which this project or you distribute, must keep Defiant's copyright notice and the licence text in THIRD-PARTY-NOTICES.md with it.
+- To download the feed yourself you need a free account at wordfence.com and your own API key. Keep the key private: do not share, sell or transfer it, and do not commit it. This project never ships a key, and the command line sends yours only to Wordfence.
+- Wordfence may rate-limit or revoke access. The report then says "couldn't tell" for the vulnerability check; it never says "no vulnerabilities" without data.
 
 Records that carry a CVE identifier also include the MITRE notice: CVE is a registered trademark of The MITRE Corporation, and CVE records are provided under the CVE Terms of Use: <https://www.cve.org/Legal/TermsOfUse>.
 
@@ -130,4 +138,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Before a release, see [docs/RELEASE-CHEC
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The MIT licence covers this project's code only. Wordfence Intelligence data is not covered by it and stays under the Wordfence terms above.
