@@ -101,4 +101,69 @@ describe('scheduler', () => {
     expect(run).toHaveBeenCalledTimes(1);
     await expect(s.runNow('nope')).rejects.toThrow();
   });
+
+  describe('follow-up runs', () => {
+    function fakeTimers() {
+      const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+      const setTimer = (fn: () => void, ms: number) => {
+        const t = { fn, ms, cancelled: false };
+        timers.push(t);
+        return () => {
+          t.cancelled = true;
+        };
+      };
+      const live = () => timers.filter((t) => !t.cancelled);
+      return { timers, setTimer, live };
+    }
+
+    it('a job result with retryInMs schedules one one-off follow-up that runs the job again', async () => {
+      const ft = fakeTimers();
+      const run = vi.fn(async () => (run.mock.calls.length === 1 ? { retryInMs: 3_600_000 } : undefined));
+      const s = createScheduler([{ name: 'a', everyMs: 86_400_000, run }], { logger, setTimer: ft.setTimer });
+      s.start();
+      expect(ft.live().map((t) => t.ms)).toEqual([86_400_000]);
+      await s.runNow('a');
+      expect(ft.live().map((t) => t.ms)).toEqual([86_400_000, 3_600_000]);
+      ft.live()[1]!.fn();
+      await s.stop();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(ft.live()).toHaveLength(0); // the follow-up cancelled itself when it fired; stop cancelled the rest
+    });
+
+    it('a normal run cancels a pending follow-up, and stop cancels it too', async () => {
+      const ft = fakeTimers();
+      let again = true;
+      const run = vi.fn(async () => (again ? { retryInMs: 1000 } : undefined));
+      const s = createScheduler([{ name: 'a', everyMs: 5000, run }], { logger, setTimer: ft.setTimer });
+      s.start();
+      await s.runNow('a');
+      expect(ft.live()).toHaveLength(2);
+      again = false;
+      await s.runNow('a'); // the follow-up is replaced by this run, which asks for none
+      expect(ft.live()).toHaveLength(1);
+      again = true;
+      await s.runNow('a');
+      expect(ft.live()).toHaveLength(2);
+      await s.stop();
+      expect(ft.live()).toHaveLength(0);
+    });
+
+    it('a follow-up never overlaps a running job', async () => {
+      const ft = fakeTimers();
+      let release!: () => void;
+      let calls = 0;
+      const run = vi.fn(() => {
+        calls++;
+        return calls === 1 ? Promise.resolve({ retryInMs: 10 }) : new Promise<void>((r) => (release = r));
+      });
+      const s = createScheduler([{ name: 'a', everyMs: 5000, run }], { logger, setTimer: ft.setTimer });
+      s.start();
+      await s.runNow('a');
+      ft.live().find((t) => t.ms === 10)!.fn();
+      ft.live().find((t) => t.ms === 5000)!.fn(); // the regular tick while the follow-up runs
+      expect(run).toHaveBeenCalledTimes(2);
+      release();
+      await s.stop();
+    });
+  });
 });

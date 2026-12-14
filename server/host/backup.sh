@@ -48,6 +48,12 @@ for f in "$dir"/*.sqlite; do
   [ -f "$f" ] && newest="$f"
 done
 [ -n "$newest" ] || { echo "backup: no backup file found" >&2; exit 1; }
+# Never ship (or pretend to ship) a stale file: the service writes one every day, so a newest
+# file older than 36 hours (2160 minutes) means its backup job is failing. Fail loudly instead.
+if [ -n "$(find "$newest" -mmin +2160)" ]; then
+  echo "backup: the newest backup is older than 36 hours; the service is not writing backups, refusing to upload a stale file" >&2
+  exit 1
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT INT TERM

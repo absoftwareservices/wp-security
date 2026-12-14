@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { buildIndex } from '@absoftware/wp-audit-core';
 import { tmpdir } from 'node:os';
@@ -52,15 +52,30 @@ async function make(e: Record<string, string>, ov = overrides()) {
 }
 
 describe('createRuntime', () => {
-  it('refuses production without TURNSTILE_SECRET or RESEND_API_KEY, naming only the variable', async () => {
-    await expect(createRuntime(env({ NODE_ENV: 'production', RESEND_API_KEY: 'rk' }), overrides().o)).rejects.toThrow(/TURNSTILE_SECRET/);
-    await expect(createRuntime(env({ NODE_ENV: 'production', TURNSTILE_SECRET: 'ts-secret-value' }), overrides().o)).rejects.toThrow(/RESEND_API_KEY/);
-    await expect(createRuntime({ ...env(), HASH_SECRET: '' }, overrides().o)).rejects.toThrow(/HASH_SECRET/);
-    try {
-      await createRuntime(env({ NODE_ENV: 'production', TURNSTILE_SECRET: 'ts-secret-value' }), overrides().o);
-    } catch (e) {
-      expect(String((e as Error).message)).not.toContain('ts-secret-value');
+  const prod = { NODE_ENV: 'production', TURNSTILE_SECRET: 'ts-secret-value', RESEND_API_KEY: 'rk', LEAD_WEBHOOK_URL: 'https://hooks.example.com/lead', LEAD_WEBHOOK_TOKEN: 'lead-token-value' };
+
+  it('refuses production without TURNSTILE_SECRET, RESEND_API_KEY, LEAD_WEBHOOK_URL or LEAD_WEBHOOK_TOKEN, naming only the variable', async () => {
+    for (const missing of ['TURNSTILE_SECRET', 'RESEND_API_KEY', 'LEAD_WEBHOOK_URL', 'LEAD_WEBHOOK_TOKEN']) {
+      const vars: Record<string, string> = { ...prod };
+      delete vars[missing];
+      let message = '';
+      try {
+        await createRuntime(env(vars), overrides().o);
+      } catch (e) {
+        message = String((e as Error).message);
+      }
+      expect(message, missing).toContain(missing);
+      for (const value of ['ts-secret-value', 'rk', 'lead-token-value', 'hooks.example.com']) expect(message).not.toContain(value);
     }
+    await expect(createRuntime({ ...env(), HASH_SECRET: '' }, overrides().o)).rejects.toThrow(/HASH_SECRET/);
+    // with all four set, production starts
+    const ok = await createRuntime(env(prod), overrides().o);
+    await ok.stop();
+  });
+
+  it('outside production the lead webhook variables stay optional', async () => {
+    const rt = await createRuntime(env(), overrides().o);
+    await rt.stop();
   });
 
   it('starts, serves /healthz and stops within 1 s; stop closes the store', async () => {
@@ -389,5 +404,182 @@ describe('delete-email', () => {
     expect(s2.pendingLeads().map((r) => r.email)).toEqual(['stay@example.org']);
     s2.close();
     expect(await runDeleteEmail([], { ...baseEnv, DATA_DIR: dir }, () => {})).toBe(2);
+  });
+});
+
+describe('backup job: start, failure and staleness', () => {
+  const HOUR_MS = 3_600_000;
+  const today = '2026-12-13.sqlite';
+
+  it('runs at start when today has no backup file, and does not double-run when it has one', async () => {
+    const e = env();
+    const first = await make(e);
+    await first.rt.start();
+    await first.rt.scheduler.stop();
+    expect(readdirSync(join(e.DATA_DIR, 'backups'))).toEqual([today]);
+    const stamp = statSync(join(e.DATA_DIR, 'backups', today)).mtimeMs;
+    await first.rt.stop();
+
+    // A restart on the same day finds today's file and leaves it alone.
+    utimesSync(join(e.DATA_DIR, 'backups', today), new Date(stamp - 5000), new Date(stamp - 5000));
+    const before = statSync(join(e.DATA_DIR, 'backups', today)).mtimeMs;
+    const second = await make(e);
+    await second.rt.start();
+    await second.rt.scheduler.stop();
+    expect(statSync(join(e.DATA_DIR, 'backups', today)).mtimeMs).toBe(before);
+    expect(readdirSync(join(e.DATA_DIR, 'backups'))).toEqual([today]);
+  });
+
+  it('a failed backup alerts once per 24 hours with fixed text, and still logs job_failed', async () => {
+    const e = env({ ALERT_WEBHOOK_URL: HOOK });
+    const w = webhook();
+    const { rt, lines, set } = await make(e, overrides({ alertHttp: w.http }));
+    writeFileSync(join(e.DATA_DIR, 'backups'), 'not a directory'); // makes every backup attempt fail
+    await rt.scheduler.runNow('backup');
+    expect(w.calls.map((c) => JSON.parse(c.body))).toEqual([{ text: 'backup failed' }]);
+    expect(lines.filter((l) => l.includes('job_failed') && l.includes('"job":"backup"'))).toHaveLength(1);
+    expect(lines.join('')).not.toContain(e.DATA_DIR);
+    set(new Date(NOW.getTime() + 23 * HOUR_MS));
+    await rt.scheduler.runNow('backup');
+    expect(w.calls).toHaveLength(1);
+    set(new Date(NOW.getTime() + 25 * HOUR_MS));
+    await rt.scheduler.runNow('backup');
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it('stale backups (newest over 36 hours old) alert with the same text and share the 24 hour limit', async () => {
+    const e = env({ ALERT_WEBHOOK_URL: HOOK });
+    const w = webhook();
+    const { rt, set } = await make(e, overrides({ alertHttp: w.http }));
+    const dir = join(e.DATA_DIR, 'backups');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, '2026-12-10.sqlite');
+    writeFileSync(file, 'x');
+    const at = (ms: number) => utimesSync(file, new Date(ms), new Date(ms));
+    at(NOW.getTime() - 35 * HOUR_MS);
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(0);
+    at(NOW.getTime() - 37 * HOUR_MS);
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls.map((c) => JSON.parse(c.body))).toEqual([{ text: 'backup failed' }]);
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(1);
+    // no backup at all: quiet for a young process, an alert once it has been up over 36 hours
+    const bare = await make(env({ ALERT_WEBHOOK_URL: HOOK }), overrides({ alertHttp: w.http }));
+    await bare.rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(1);
+    bare.set(new Date(NOW.getTime() + 37 * HOUR_MS));
+    await bare.rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(2);
+    set(NOW);
+  });
+});
+
+describe('lead-retry alert', () => {
+  const HOUR_MS = 3_600_000;
+  function addStuckLead(rt: Runtime) {
+    const id = 'f'.repeat(22);
+    rt.store.createScan({ id, url: 'https://example.com/', hostKey: 'example.com', ipHash: 'h', toolVersion: '1', status: 'queued' });
+    rt.store.finishScan(id, makeReport());
+    rt.store.addLead({
+      id: 'lead-stuck', scanId: id, findingId: 'a', name: 'Secret Name', email: 'x@example.org', emailHash: emailHash(baseEnv.HASH_SECRET, 'x@example.org'),
+      scanUrl: 'https://example.com/', scanScore: 70, findingTitle: 'T', findingSeverity: 'info', status: 'pending',
+    } as never);
+  }
+
+  it('alerts only after a lead has been pending over an hour, once per 24 hours, with a status and no lead data', async () => {
+    const leadSink = createMemoryLeadSink();
+    leadSink.fail = true;
+    leadSink.failStatus = 401;
+    const w = webhook();
+    const { rt, lines, set } = await make(env({ ALERT_WEBHOOK_URL: HOOK }), overrides({ leadSink, alertHttp: w.http }));
+    addStuckLead(rt);
+    set(new Date(NOW.getTime() + 30 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(0); // pending only 30 minutes
+    expect(lines.filter((l) => l.includes('lead_forward_failed'))[0]).toContain('"status":401');
+
+    set(new Date(NOW.getTime() + 61 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(1);
+    expect(JSON.parse(w.calls[0]!.body).text).toBe('lead forwarding is failing: 1 pending (last status 401)');
+    const all = lines.join('\n') + w.calls[0]!.body;
+    for (const secret of ['Secret Name', 'example.org', 'x@']) expect(all).not.toContain(secret);
+
+    set(new Date(NOW.getTime() + 61 * 60_000 + 23 * HOUR_MS));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(1);
+    set(new Date(NOW.getTime() + 61 * 60_000 + 25 * HOUR_MS));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it('without status information the alert is exactly the fixed text', async () => {
+    const leadSink = createMemoryLeadSink();
+    leadSink.forward = async () => false; // no lastStatus reporting at all
+    delete (leadSink as { lastStatus?: unknown }).lastStatus;
+    const w = webhook();
+    const { rt, set } = await make(env({ ALERT_WEBHOOK_URL: HOOK }), overrides({ leadSink, alertHttp: w.http }));
+    addStuckLead(rt);
+    set(new Date(NOW.getTime() + 2 * HOUR_MS));
+    await rt.scheduler.runNow('lead-retry');
+    expect(JSON.parse(w.calls[0]!.body).text).toBe('lead forwarding is failing: 1 pending');
+  });
+
+  it('a forwarded lead raises no alert', async () => {
+    const w = webhook();
+    const { rt, set } = await make(env({ ALERT_WEBHOOK_URL: HOOK }), overrides({ alertHttp: w.http }));
+    addStuckLead(rt);
+    set(new Date(NOW.getTime() + 2 * HOUR_MS));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(0);
+  });
+});
+
+describe('vuln-sync follow-up after failure', () => {
+  function capture() {
+    const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+    const setTimer = (fn: () => void, ms: number) => {
+      const t = { fn, ms, cancelled: false };
+      timers.push(t);
+      return () => {
+        t.cancelled = true;
+      };
+    };
+    return { timers, setTimer, live: () => timers.filter((t) => !t.cancelled) };
+  }
+
+  it('a failed sync schedules a follow-up in 1 hour; a rate limit follows the recorded backoff, capped at 12 hours', async () => {
+    const cap = capture();
+    const feed = vi.fn(async () => {
+      throw new Error('x');
+    });
+    const { rt } = await make(env({ WORDFENCE_API_KEY: KEY }), overrides({ feed: feed as never, setTimer: cap.setTimer }));
+    await rt.scheduler.runNow('vuln-sync');
+    const retry = cap.live().filter((t) => t.ms === 3_600_000);
+    expect(retry).toHaveLength(1);
+    // the follow-up runs the sync again (and, failing again, schedules the next one)
+    retry[0]!.fn();
+    await rt.scheduler.stop();
+    expect(feed).toHaveBeenCalledTimes(2);
+  });
+
+  it('rate limited: the delay is the recorded backoff within 1 to 12 hours', async () => {
+    const { FeedRateLimitedError } = await import('@absoftware/wp-audit-core');
+    const cap = capture();
+    const feed = vi.fn(async () => {
+      throw new FeedRateLimitedError();
+    });
+    const { rt } = await make(env({ WORDFENCE_API_KEY: KEY }), overrides({ feed: feed as never, setTimer: cap.setTimer }));
+    rt.store.setMeta('vuln.rateLimitCount', '4'); // next backoff: 2^4 hours, capped at 12
+    await rt.scheduler.runNow('vuln-sync');
+    expect(cap.live().map((t) => t.ms)).toContain(12 * 3_600_000);
+  });
+
+  it('a successful sync schedules no follow-up', async () => {
+    const cap = capture();
+    const { rt } = await make(env({ WORDFENCE_API_KEY: KEY }), overrides({ feed: sampleFeed as never, setTimer: cap.setTimer }));
+    await rt.scheduler.runNow('vuln-sync');
+    expect(cap.timers).toHaveLength(0); // the scheduler was never started: no regular timers, no follow-up
   });
 });

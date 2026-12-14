@@ -209,6 +209,26 @@ describe('POST /scan and GET /scan/:id', () => {
     expect(rawScanCount(h)).toBe(2);
   });
 
+  it('busy refusals do not charge the limits; the same domain and IP are accepted once the queue drains', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const h = makeHarness({ env: { CONCURRENCY: '1', MAX_QUEUE: '1' }, makeRunner: () => ({ run: async () => (await gate, makeReport()) }) });
+    expect((await post(h, { url: 'a.example.org', consent: true, botToken: 't' })).statusCode).toBe(202);
+    expect((await post(h, { url: 'b.example.org', consent: true, botToken: 't' })).statusCode).toBe(202);
+    const hits = () => (h.rawDb.prepare('SELECT count(*) AS c FROM limits').get() as { c: number }).c;
+    const before = hits();
+    for (let i = 0; i < 6; i++) {
+      const res = await post(h, { url: 'busy.example.org', consent: true, botToken: 't' });
+      expect(res.statusCode).toBe(503);
+    }
+    expect(hits()).toBe(before);
+    release();
+    await settle(h);
+    const ok = await post(h, { url: 'busy.example.org', consent: true, botToken: 't' });
+    expect(ok.statusCode).toBe(202);
+    await settle(h);
+  });
+
   it('a runner that throws marks the scan failed with scan_failed and no error text', async () => {
     const h = makeHarness({ makeRunner: () => ({ run: async () => { throw new Error('secret internal detail http://10.0.0.1/'); } }) });
     const { id } = (await post(h, { url: 'example.com', consent: true, botToken: 't' })).json() as { id: string };

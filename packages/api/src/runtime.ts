@@ -65,6 +65,9 @@ export async function createRuntime(env: Env, overrides: Partial<RuntimeOverride
   if (production) {
     if (config.secrets.turnstileSecret === undefined) throw new MissingSecretError('TURNSTILE_SECRET');
     if (config.secrets.resendApiKey === undefined) throw new MissingSecretError('RESEND_API_KEY');
+    // Without these a lead would wait in the database forever and nobody would see it.
+    if (config.leadWebhookUrl === undefined) throw new MissingSecretError('LEAD_WEBHOOK_URL');
+    if (config.secrets.leadWebhookToken === undefined) throw new MissingSecretError('LEAD_WEBHOOK_TOKEN');
   }
   const now = overrides.now ?? (() => new Date());
   const logger = overrides.logger ?? createLogger();

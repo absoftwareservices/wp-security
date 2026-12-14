@@ -232,4 +232,33 @@ describe('createWebhookLeadSink', () => {
     const redirect = (async () => new Response(null, { status: 302 })) as never;
     expect(await createWebhookLeadSink({ url: 'https://h.example.com/x' }, redirect).forward(payload)).toBe(false);
   });
+
+  it('reports the last status (a code or network) and never anything from the body', async () => {
+    let answer: () => Promise<Response> = async () => new Response('SECRET-BODY', { status: 401 });
+    const sink = createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'sekret-token' }, (async () => answer()) as never);
+    expect(sink.lastStatus?.()).toBeUndefined();
+    await sink.forward(payload);
+    expect(sink.lastStatus?.()).toBe(401);
+    answer = async () => new Response('x', { status: 503 });
+    await sink.forward(payload);
+    expect(sink.lastStatus?.()).toBe(503);
+    answer = async () => {
+      throw new Error('connect sekret-token');
+    };
+    await sink.forward(payload);
+    expect(sink.lastStatus?.()).toBe('network');
+    answer = async () => new Response('ok', { status: 200 });
+    await sink.forward(payload);
+    expect(sink.lastStatus?.()).toBe(200);
+    expect(JSON.stringify(sink.lastStatus?.())).not.toContain('SECRET');
+  });
+
+  it('the memory sink reports a status too', async () => {
+    const m = createMemoryLeadSink();
+    expect(m.lastStatus?.()).toBe(200);
+    m.fail = true;
+    expect(m.lastStatus?.()).toBe('network');
+    m.failStatus = 401;
+    expect(m.lastStatus?.()).toBe(401);
+  });
 });

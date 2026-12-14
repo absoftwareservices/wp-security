@@ -129,11 +129,13 @@ export function createScanService(deps: {
       const raced = cached();
       if (raced !== undefined) return { ok: true, id: raced, cached: true };
 
-      // Deliberate: the bot check and the limit hit are spent even when the answer is 'busy'.
+      // A refusal for lack of room must not charge the limits: check the queue first. Everything
+      // from here to enqueue is synchronous, so the answer cannot change in between. (The bot
+      // check above is still spent, which is deliberate.)
+      if (!queue.canAccept(target.hostKey)) return { ok: false, code: 'busy', retryAfterSec: BUSY_RETRY_SEC };
+
       const limit = limits.checkScanRequest({ ip, hostKey: target.hostKey });
       if (!limit.ok) return { ok: false, code: 'rate_limited', retryAfterSec: limit.retryAfterSec };
-
-      if (!queue.canAccept(target.hostKey)) return { ok: false, code: 'busy', retryAfterSec: BUSY_RETRY_SEC };
 
       const id = randomId();
       store.createScan({

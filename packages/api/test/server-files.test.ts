@@ -336,6 +336,16 @@ describe('backup.sh', () => {
     expect(noComments).not.toMatch(/gcloud/);
     expect(noComments).not.toMatch(/--config\b|rclone\.conf/);
   });
+  it('refuses loudly when the newest backup is older than 36 hours', () => {
+    // 36 hours = 2160 minutes; the message goes to stderr and the script exits 1 before any upload.
+    const m = /find "\$newest" -mmin \+2160/.exec(noComments);
+    expect(m).not.toBeNull();
+    const at = noComments.indexOf(m![0]);
+    const block = noComments.slice(at, at + 400);
+    expect(block).toMatch(/>&2/);
+    expect(block).toMatch(/exit 1/);
+    expect(at).toBeLessThan(noComments.indexOf('rclone copyto'));
+  });
   it('uses the newest backup, 0600 copies, optional age, and never prints secrets', () => {
     expect(text).toMatch(/backups/);
     expect(text).toMatch(/umask 077/);

@@ -10,8 +10,13 @@ export interface LeadPayload {
   finding: { id: string; title: string; severity: string };
 }
 
+/** What the last forward attempt got: the HTTP status code, or `network` for a failure with no answer. Never a body. */
+export type LeadStatus = number | 'network';
+
 export interface LeadSink {
   forward(lead: LeadPayload): Promise<boolean>;
+  /** Optional: the outcome of the most recent forward attempt, for logs and alerts. */
+  lastStatus?(): LeadStatus | undefined;
 }
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -42,7 +47,9 @@ export function toWebhookBody(lead: LeadPayload): { text: string; lead: LeadPayl
  * error or a non-2xx answer. The token only ever goes in the request header.
  */
 export function createWebhookLeadSink(opts: { url: string | undefined; token?: string }, http: typeof fetch = fetch): LeadSink {
+  let last: LeadStatus | undefined;
   return {
+    lastStatus: () => last,
     async forward(lead) {
       if (!opts.url) return false;
       try {
@@ -56,8 +63,10 @@ export function createWebhookLeadSink(opts: { url: string | undefined; token?: s
           redirect: 'error',
           credentials: 'omit',
         });
+        last = res.status;
         return res.status >= 200 && res.status < 300;
       } catch {
+        last = 'network';
         return false;
       }
     },
@@ -68,12 +77,15 @@ export interface MemoryLeadSink extends LeadSink {
   sent: LeadPayload[];
   /** Tests: while true, forward() reports failure and records nothing. */
   fail: boolean;
+  /** Tests: the status reported while failing (default `network`). */
+  failStatus?: LeadStatus;
 }
 
 export function createMemoryLeadSink(): MemoryLeadSink {
   const sink: MemoryLeadSink = {
     sent: [],
     fail: false,
+    lastStatus: () => (sink.fail ? (sink.failStatus ?? 'network') : 200),
     async forward(lead) {
       if (sink.fail) return false;
       sink.sent.push(lead);
