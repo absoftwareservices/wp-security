@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildSnapshot, detectBlocked } from '../src/snapshot.js';
 import { FetchError } from '../src/net/safe-fetcher.js';
@@ -21,6 +22,27 @@ describe('detectBlocked', () => {
   it('returns undefined for ordinary pages', () => {
     expect(detectBlocked(200, {}, '<html><title>Hi</title></html>')).toBeUndefined();
     expect(detectBlocked(404, {}, '<html><title>Not found</title></html>')).toBeUndefined();
+  });
+
+  describe('bot-check interstitials', () => {
+    const fixture = readFileSync(new URL('./fixtures/interstitial-one-moment.html', import.meta.url), 'utf8');
+    const page = (title: string, body = '<p>hello</p>'): string => `<html><head><title>${title}</title></head><body>${body}</body></html>`;
+
+    it('flags the self-reloading "One moment, please..." page on a 200', () => {
+      expect(detectBlocked(200, {}, fixture)).toContain('browser-check page');
+    });
+    it.each(['Checking your browser', 'Please wait while we verify', 'Verifying you are human'])('flags a 200 page titled %s', (t) => {
+      expect(detectBlocked(200, {}, page(t))).toContain('browser-check page');
+    });
+    it('keeps the Cloudflare reason for the exact Cloudflare title on a 200', () => {
+      expect(detectBlocked(200, {}, page('Just a moment...'))).toBe('a Cloudflare challenge page');
+    });
+    it('ignores the words in body text under a different title', () => {
+      expect(detectBlocked(200, {}, page('Welcome', '<p>One moment, please...</p>'))).toBeUndefined();
+    });
+    it('ignores the words in an HTML comment under a different title', () => {
+      expect(detectBlocked(200, {}, page('Welcome', '<!-- <title>One moment, please...</title> -->'))).toBeUndefined();
+    });
   });
 });
 
