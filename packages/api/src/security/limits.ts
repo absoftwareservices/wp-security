@@ -31,19 +31,26 @@ interface Rule<R extends string> {
 export function createLimits(
   store: Store,
   cfg: Config,
-  _now: () => Date = () => new Date(),
+  now: () => Date = () => new Date(),
   opts: { unsafeTestAllowlist?: string[] } = {},
 ): Limits {
   const h = (prefix: string, value: string) => keyedHash(cfg.secrets.hashSecret, `${prefix}${value}`);
-  const deny = cfg.denyDomains.map((d) => d.toLowerCase().replace(/^\.+|\.+$/g, '')).filter((d) => d !== '');
+  const deny = cfg.denyDomains.map((d) => d.toLowerCase().replace(/^\.+|\.+$/g, '').replace(/^www\./, '')).filter((d) => d !== '');
 
-  // Each allowed check records one hit per rule. Stops at the first refusal.
+  // Read-only pass over every rule first; hits are recorded only if all rules pass,
+  // so a refused request costs nothing and does not extend any block.
   function run<R extends string>(rules: Rule<R>[]): LimitResult<R> {
+    let refused: { reason: R; retryAfterSec: number } | undefined;
     for (const r of rules) {
-      if (store.hit(`${r.key}`, r.windowSec) > r.max) {
-        return { ok: false, reason: r.reason, retryAfterSec: r.windowSec };
-      }
+      const hits = store.hitsInWindow(r.key, r.windowSec);
+      if (hits.length < r.max) continue;
+      // The (count - max + 1)-th oldest hit must expire before the next request fits.
+      const expiresAt = hits[hits.length - r.max]! + r.windowSec * 1000;
+      const wait = Math.min(r.windowSec, Math.max(1, Math.ceil((expiresAt - now().getTime()) / 1000)));
+      if (!refused || wait > refused.retryAfterSec) refused = { reason: r.reason, retryAfterSec: wait };
     }
+    if (refused) return { ok: false, ...refused };
+    for (const r of rules) store.hit(r.key, r.windowSec);
     return { ok: true };
   }
 
@@ -68,8 +75,10 @@ export function createLimits(
       try {
         if (typeof input !== 'string' || input.length > MAX_INPUT) return { ok: false };
         const t = normalizeTarget(input, { unsafeTestAllowlist: opts.unsafeTestAllowlist });
-        const hostKey = t.host.toLowerCase().replace(/^www\./, '');
-        if (deny.some((d) => hostKey === d || hostKey.endsWith(`.${d}`))) return { ok: false };
+        const host = t.host.toLowerCase();
+        const hostKey = host.replace(/^www\./, '');
+        const hit = (h: string, d: string) => h === d || h.endsWith(`.${d}`);
+        if (deny.some((d) => hit(host, d) || hit(hostKey, d))) return { ok: false };
         return { ok: true, url: t.url.href, hostKey };
       } catch {
         return { ok: false };

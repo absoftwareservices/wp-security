@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { loadConfig } from '../src/config.js';
 import { openStore } from '../src/db/store.js';
+import { keyedHash } from '../src/security/hash.js';
 import { createLimits } from '../src/security/limits.js';
 
 const HOUR = 3_600_000;
@@ -88,6 +89,50 @@ describe('scan limits', () => {
   });
 });
 
+describe('charging and retry-after', () => {
+  const hk = (store: ReturnType<typeof setup>['store'], prefix: string, v: string) =>
+    store.hitsInWindow(keyedHash(secret, `${prefix}${v}`), 86_400);
+
+  it('a domain-refused request does not spend the IP quota', () => {
+    const { limits, store } = setup();
+    for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) limits.checkScanRequest({ ip, hostKey: 'victim.test' });
+    expect(limits.checkScanRequest({ ip: '9.9.9.9', hostKey: 'victim.test' }).ok).toBe(false);
+    expect(hk(store, 'scan:ip:h:', '9.9.9.9')).toEqual([]);
+    expect(hk(store, 'scan:ip:d:', '9.9.9.9')).toEqual([]);
+    for (let i = 0; i < 5; i++) expect(limits.checkScanRequest({ ip: '9.9.9.9', hostKey: `o${i}.test` })).toEqual({ ok: true });
+  });
+
+  it('a refused request records nothing and does not extend the block', () => {
+    const { limits, advance } = setup();
+    for (let i = 0; i < 5; i++) limits.checkScanRequest({ ip: '5.5.5.5', hostKey: `a${i}.test` });
+    advance(30 * 60_000);
+    for (let i = 0; i < 10; i++) expect(limits.checkScanRequest({ ip: '5.5.5.5', hostKey: 'z.test' }).ok).toBe(false);
+    advance(31 * 60_000); // the original five are now over an hour old; refused attempts left no trace
+
+    expect(limits.checkScanRequest({ ip: '5.5.5.5', hostKey: 'z.test' })).toEqual({ ok: true });
+  });
+
+  it('retryAfterSec is the exact time until the blocking hit expires', () => {
+    const { limits, advance } = setup();
+    // hits at 0, 100, 200, 300, 400 s; refusing at 500 s needs the oldest (0 s) to expire at 3600 s
+    for (let i = 0; i < 5; i++) {
+      limits.checkScanRequest({ ip: '6.6.6.6', hostKey: `b${i}.test` });
+      advance(100_000);
+    }
+    const r = limits.checkScanRequest({ ip: '6.6.6.6', hostKey: 'z.test' });
+    expect(r).toEqual({ ok: false, reason: 'ip_hourly', retryAfterSec: 3100 });
+    advance(3_000_400); // now 3 500.4 s after the first hit: 99.6 s left, rounded up
+    expect(limits.checkScanRequest({ ip: '6.6.6.6', hostKey: 'z.test' })).toEqual({ ok: false, reason: 'ip_hourly', retryAfterSec: 100 });
+  });
+
+  it('retryAfterSec is at least 1 and the largest of several refusing rules', () => {
+    const { limits, advance } = setup();
+    for (let i = 0; i < 3; i++) limits.checkScanRequest({ ip: `7.7.7.${i}`, hostKey: 'v.test' });
+    advance(3_599_500);
+    expect(limits.checkScanRequest({ ip: '8.8.8.8', hostKey: 'v.test' })).toEqual({ ok: false, reason: 'domain_hourly', retryAfterSec: 1 });
+  });
+});
+
 describe('parseTarget', () => {
   const { limits } = setup({ DENY_DOMAINS: 'blocked.test' });
   const FAIL = { ok: false };
@@ -134,6 +179,12 @@ describe('parseTarget', () => {
     const ok = setup({}, { unsafeTestAllowlist: ['127.0.0.1:43210'] }).limits.parseTarget(url);
     expect(ok.ok).toBe(true);
     expect(setup({}, { unsafeTestAllowlist: ['127.0.0.1:43210'] }).limits.parseTarget('http://127.0.0.1:43211/')).toEqual(FAIL);
+  });
+
+  it('a www.-prefixed deny entry covers the host, its bare form and subdomains', () => {
+    const l = setup({ DENY_DOMAINS: 'www.blocked.test' }).limits;
+    for (const t of ['blocked.test', 'www.blocked.test', 'a.blocked.test']) expect(l.parseTarget(t)).toEqual(FAIL);
+    expect(l.parseTarget('notblocked.test').ok).toBe(true);
   });
 
   it('Config has no allowlist field and loadConfig ignores such an env var', () => {

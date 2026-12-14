@@ -242,6 +242,20 @@ describe('limits and meta', () => {
     expect(s.hit('k', 60)).toBe(1);
   });
 
+  it('hitsInWindow lists ascending timestamps, records nothing, and excludes a hit exactly windowSec old', () => {
+    const s = fresh();
+    const t0 = clock.getTime();
+    s.hit('k', 600);
+    clock = new Date(t0 + 10_000);
+    s.hit('k', 600);
+    s.hit('other', 600);
+    clock = new Date(t0 + 20_000);
+    expect(s.hitsInWindow('k', 600)).toEqual([t0, t0 + 10_000]);
+    expect(s.hitsInWindow('k', 600)).toEqual([t0, t0 + 10_000]);
+    expect(s.hitsInWindow('k', 20)).toEqual([t0 + 10_000]);
+    expect(s.hitsInWindow('none', 600)).toEqual([]);
+  });
+
   it('purgeHits drops old rows', () => {
     const s = fresh();
     s.hit('k', 3600);

@@ -76,6 +76,8 @@ export interface Store {
 
   /** `key` is an already-hashed string, never a raw IP, email or domain. */
   hit(key: string, windowSec: number): number;
+  /** Read-only: ascending epoch-ms timestamps of hits inside the window (same exclusive boundary as `hit`). */
+  hitsInWindow(key: string, windowSec: number): number[];
   purgeHits(olderThanIso: string): void;
 
   getMeta(k: string): string | undefined;
@@ -204,6 +206,7 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
 
     addHit: db.prepare('INSERT INTO limits (key, ts) VALUES (?, ?)'),
     countHits: db.prepare('SELECT count(*) AS c FROM limits WHERE key = ? AND ts > ?'),
+    listHits: db.prepare('SELECT ts FROM limits WHERE key = ? AND ts > ? ORDER BY ts, rowid'),
     purgeHits: db.prepare('DELETE FROM limits WHERE ts < ?'),
 
     getMeta: db.prepare('SELECT v FROM meta WHERE k = ?'),
@@ -297,6 +300,10 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
       const t = now().getTime();
       q.addHit.run(key, t);
       return (q.countHits.get(key, t - windowSec * 1000) as { c: number }).c;
+    },
+    hitsInWindow(key, windowSec) {
+      const t = now().getTime();
+      return (q.listHits.all(key, t - windowSec * 1000) as { ts: number }[]).map((r) => r.ts);
     },
     purgeHits(olderThanIso) {
       q.purgeHits.run(new Date(olderThanIso).getTime());
