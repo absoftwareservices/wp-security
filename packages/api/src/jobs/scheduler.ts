@@ -197,6 +197,9 @@ export function createProductionJobs(d: JobDeps): Job[] {
     await d.alert(text);
   }
 
+  /** Consecutive plain failures of the sync (not rate limits, which carry their own backoff). */
+  let syncFailures = 0;
+
   return [
     {
       name: 'vuln-sync',
@@ -213,9 +216,14 @@ export function createProductionJobs(d: JobDeps): Job[] {
           alert: (m) => void alertOnce(SYNC_ALERT_KEY, m).catch(() => {}),
           ...(d.feed ? { feed: d.feed } : {}),
         });
-        // After a failed or rate-limited run, try again after the recorded backoff (1 to 12 hours)
-        // instead of waiting for the next daily tick.
-        if (r.status === 'failed') return { retryInMs: HOUR };
+        // After a failed or rate-limited run, try again sooner than the next daily tick: a lasting
+        // failure backs off 1, 2, 4, 8 then 12 hours and resets after a success.
+        if (r.status === 'failed') {
+          const retryInMs = Math.min(MAX_SYNC_RETRY_MS, HOUR * 2 ** Math.min(syncFailures, 4));
+          syncFailures++;
+          return { retryInMs };
+        }
+        if (r.status === 'updated') syncFailures = 0;
         if (r.status === 'rate_limited') {
           return { retryInMs: Math.min(MAX_SYNC_RETRY_MS, Math.max(HOUR, (r.retryAfterSec ?? 0) * 1000)) };
         }
