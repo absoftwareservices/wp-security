@@ -2,12 +2,23 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import type { Config } from './config.js';
 import type { Logger } from './logger.js';
+import type { Store } from './db/store.js';
+import type { EventSink } from './events.js';
 import { healthRoutes } from './routes/health.js';
+import { scanRoutes } from './routes/scan.js';
+import type { ScanService } from './scans/service.js';
+import type { BotCheck } from './security/botcheck.js';
+import type { Limits } from './security/limits.js';
 
 export interface AppDeps {
   config: Config;
   logger: Logger;
   version: string;
+  store: Store;
+  limits: Limits;
+  botCheck: BotCheck;
+  scanService: ScanService;
+  events: EventSink;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -51,5 +62,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   healthRoutes(app, deps.version);
+  scanRoutes(app, deps.scanService);
   return app;
 }

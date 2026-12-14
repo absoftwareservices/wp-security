@@ -1,19 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { createLogger } from '../src/logger.js';
-import { loadConfig } from '../src/config.js';
-
-const config = loadConfig({
-  PUBLIC_BASE_URL: 'https://audit.example.com',
-  WEBSITE_ORIGIN: 'https://www.example.com',
-  DATA_DIR: '/data',
-  MAIL_FROM: 'reports@example.com',
-  HASH_SECRET: 'h'.repeat(40),
-});
+import { makeHarness } from './helpers.js';
 
 function make(extra?: (app: ReturnType<typeof buildApp>) => void) {
   const lines: string[] = [];
-  const app = buildApp({ config, logger: createLogger({ sink: (l) => lines.push(l) }), version: '9.9.9' });
+  const app = buildApp({ ...makeHarness().deps, logger: createLogger({ sink: (l) => lines.push(l) }) });
   extra?.(app);
   return { app, lines };
 }
