@@ -1,0 +1,215 @@
+# Deploying on the owner's Google Cloud VM
+
+Everything here is an instruction for the owner. Nothing in this repository runs any of it.
+Commands are shown so you can review them first; run them yourself.
+
+The VM already exists:
+
+| Item | Value |
+| --- | --- |
+| Instance | `wp-audit-api` |
+| Project | `ab-hq-517115` |
+| Zone | `us-central1-c` |
+| External IP | ephemeral today (changes on stop/start) |
+| Service account | the default Compute Engine one (to be replaced, step 3) |
+
+Set these once in your shell (they are used below):
+
+```sh
+PROJECT=ab-hq-517115
+ZONE=us-central1-c
+VM=wp-audit-api
+```
+
+## 0. Owner decision: which project
+
+`ab-hq-517115` looks like the company HQ project. The design says this service runs alone on
+its own server and holds no credentials for other company systems. A VM inside the HQ project
+sits next to other company resources: the same project-level IAM, the same billing, and any
+project-wide metadata, firewall rules or service accounts. The recommendation is a separate
+project (for example `wp-audit-prod`) with its own billing link and nothing else in it. The files in this
+directory work either way; the steps below call out what to tighten if you stay in the HQ project.
+
+If you stay in `ab-hq-517115`: nobody else's service account may be attached to the VM, the VPC
+firewall rules below must be targeted at this VM only, and you should check that project-wide
+SSH keys and project-wide metadata are blocked on the instance (step 5).
+
+## 1. Reserve a static external IP (before DNS)
+
+The current address is ephemeral; DNS must not point at it. Reserve one and attach it:
+
+```sh
+gcloud compute addresses create wp-audit-api-ip --project=$PROJECT --region=us-central1
+gcloud compute addresses describe wp-audit-api-ip --project=$PROJECT --region=us-central1 --format='value(address)'
+
+# Replace the ephemeral address with the reserved one (the VM keeps running; there is a short gap):
+gcloud compute instances delete-access-config $VM --project=$PROJECT --zone=$ZONE \
+  --access-config-name="External NAT"
+gcloud compute instances add-access-config $VM --project=$PROJECT --zone=$ZONE \
+  --access-config-name="External NAT" --address=<the address printed above>
+```
+
+Only then create the DNS `A` record for the API hostname. The hostname is undecided: files use the
+placeholder `audit-api.example.com`. Change it in ONE place, `API_HOSTNAME` in
+`/etc/wp-audit/compose.env` (Caddy reads it); also set `PUBLIC_BASE_URL` in `api.env` to match.
+(The example hostname is a placeholder; it is not a real name.)
+
+## 2. Network: only 80 and 443 are open; SSH is not public
+
+Only ports 80 and 443 are open to this VM from the internet. SSH is NOT exposed publicly.
+
+```sh
+# Tag the VM, then allow 80/443 to that tag only.
+gcloud compute instances add-tags $VM --project=$PROJECT --zone=$ZONE --tags=wp-audit-web
+gcloud compute firewall-rules create wp-audit-allow-web --project=$PROJECT --network=default \
+  --direction=INGRESS --action=ALLOW --rules=tcp:80,tcp:443,udp:443 \
+  --target-tags=wp-audit-web --source-ranges=0.0.0.0/0
+```
+
+Check that no other ingress rule (for example the default `default-allow-ssh` or
+`default-allow-rdp`) applies to this VM: list with
+`gcloud compute firewall-rules list --project=$PROJECT --format='table(name,direction,sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())'`
+and delete or retarget what matches.
+
+### SSH through IAP (owner decision)
+
+Operators reach the VM with Identity-Aware Proxy TCP forwarding, so port 22 is never open to the
+internet. This needs ONE firewall rule, for Google's IAP range, and is an owner decision:
+
+```sh
+gcloud compute firewall-rules create wp-audit-allow-iap-ssh --project=$PROJECT --network=default \
+  --direction=INGRESS --action=ALLOW --rules=tcp:22 \
+  --target-tags=wp-audit-web --source-ranges=35.235.240.0/20
+
+gcloud compute ssh $VM --project=$PROJECT --zone=$ZONE --tunnel-through-iap
+```
+
+The caller needs the `roles/iap.tunnelResourceAccessor` role on the VM. The host firewall
+(`host/firewall.nft`) repeats the same restriction: port 22 from `35.235.240.0/20` only.
+
+Because the host firewall blocks the metadata server (step 4), `gcloud compute ssh` cannot rely on
+OS Login or the guest agent on the VM. Put your public key in `~/.ssh/authorized_keys` of the
+deploy user once (the first connection, before the nft file is loaded) and use key-only SSH.
+Without metadata access, `gcloud compute ssh` still works as a plain SSH client through the tunnel
+when keys are already in place.
+
+## 3. A dedicated service account
+
+The VM runs as the default Compute Engine service account, which carries broad project access
+(historically the Editor role). Replace it with a dedicated one that can do almost nothing.
+
+```sh
+gcloud iam service-accounts create wp-audit-api-vm --project=$PROJECT \
+  --display-name="wp-audit-api VM (no project roles)"
+
+# The VM must be STOPPED to change its service account.
+gcloud compute instances stop $VM --project=$PROJECT --zone=$ZONE
+gcloud compute instances set-service-account $VM --project=$PROJECT --zone=$ZONE \
+  --service-account=wp-audit-api-vm@$PROJECT.iam.gserviceaccount.com --scopes=
+gcloud compute instances start $VM --project=$PROJECT --zone=$ZONE
+```
+
+`--scopes=` with no value removes all access scopes. Rules for this account:
+
+- No project-level roles. Not Editor, not Viewer, nothing.
+- It may read this service's own secrets only, and only if you choose mode B below. Grant it
+  per secret, never on the project:
+
+  ```sh
+  gcloud secrets add-iam-policy-binding wp-audit-hash-secret --project=$PROJECT \
+    --member=serviceAccount:wp-audit-api-vm@$PROJECT.iam.gserviceaccount.com \
+    --role=roles/secretmanager.secretAccessor
+  ```
+
+  Repeat for each secret that belongs to this service, and for no other secret.
+- No access to any other company system. Do not give it a key file; do not add it to a group
+  that other things use.
+
+## 4. Metadata server and private ranges
+
+Any process on a VM can ask the metadata server (`169.254.169.254`) for the VM service account's
+token. If an attacker made the scanner (or anything in the container) fetch that address, the
+token would leak. Three layers cover this:
+
+1. The scanner code already refuses private and link-local addresses (defence in depth; not the
+   only layer).
+2. `host/firewall.nft` drops traffic to `169.254.169.254`, private ranges, CGNAT and the IPv6
+   local ranges, for the host (`output` hook) and for containers (`forward` hook).
+3. The VM has no access scopes and an account with no project roles (step 3), so a token that
+   did leak would open nothing.
+
+Consequences of blocking the metadata server (all handled in the files): the host uses public DNS
+resolvers and public NTP servers (`host/harden.md`); the containers get `dns:` in `compose.yaml`;
+OS Login and the guest agent cannot be used on the host (step 2).
+
+## 5. Instance settings worth checking
+
+```sh
+gcloud compute instances describe $VM --project=$PROJECT --zone=$ZONE \
+  --format='yaml(metadata.items,serviceAccounts,shieldedInstanceConfig,canIpForward)'
+```
+
+- `block-project-ssh-keys=TRUE` in instance metadata (stops project-wide SSH keys applying).
+- `canIpForward` false.
+- Shielded VM options on (secure boot, vTPM, integrity monitoring), if the image supports them.
+- No serial-port access enabled.
+
+## 6. How secrets reach the container
+
+Secrets are never baked into the image, never in `compose.yaml`, never in the repository. They live
+in Secret Manager, and arrive as a root-owned file `/etc/wp-audit/api.env` (mode 0600) that compose
+reads with `env_file`. Two ways to write that file at deploy time; pick one.
+
+**Mode A (default, matches the firewall file): push from your workstation.** The VM never talks to
+Secret Manager, so it needs no secret-reading role at all.
+
+```sh
+{
+  printf 'HASH_SECRET=%s\n'        "$(gcloud secrets versions access latest --secret=wp-audit-hash-secret --project=$PROJECT)"
+  printf 'WORDFENCE_API_KEY=%s\n'  "$(gcloud secrets versions access latest --secret=wp-audit-wordfence-key --project=$PROJECT)"
+  printf 'PAGESPEED_API_KEY=%s\n'  "$(gcloud secrets versions access latest --secret=wp-audit-pagespeed-key --project=$PROJECT)"
+  printf 'TURNSTILE_SECRET=%s\n'   "$(gcloud secrets versions access latest --secret=wp-audit-turnstile-secret --project=$PROJECT)"
+  printf 'RESEND_API_KEY=%s\n'     "$(gcloud secrets versions access latest --secret=wp-audit-resend-key --project=$PROJECT)"
+  cat ./api.nonsecret.env   # your copy of the non-secret variables from .env.example, kept outside the repo
+} | gcloud compute ssh $VM --project=$PROJECT --zone=$ZONE --tunnel-through-iap -- \
+    'sudo sh -c "umask 077; cat > /etc/wp-audit/api.env"'
+```
+
+**Mode B: the VM pulls.** Uncomment the root-only metadata rule in `host/firewall.nft` during the
+deploy, give the service account `secretAccessor` on each secret (step 3), run the same
+`gcloud secrets versions access` lines on the VM as root, then re-comment the rule and reload.
+Secrets must still end up only in the 0600 file, never in a command history or the image.
+
+Either way, the Wordfence key, bot-check secret and mail key exist only in Secret Manager and in that
+file; none of them is in the image, in compose files or in logs.
+
+## 7. Lead delivery to the HQ endpoint
+
+Leads are POSTed to the existing HQ endpoint `/api/inbound/lead` with the header `X-Inbound-Token`.
+Two variables, both in `api.env`:
+
+- `LEAD_WEBHOOK_URL`: the full https URL of that endpoint.
+- `LEAD_WEBHOOK_TOKEN`: the token sent as `X-Inbound-Token`.
+
+Be clear about what this is: that token is a credential for ANOTHER company system. It is an
+exception to the rule that the service holds no other company credentials, accepted only if the
+owner chooses it. If you do: create a dedicated token for this service whose permission is to
+create leads and nothing else, store it in Secret Manager like the others, and revoke it if the VM is
+ever suspected. Without it, leave both variables empty and leads are stored in the service's own
+database only.
+
+The JSON contract of that endpoint (field names, required fields) is NOT confirmed. The request
+body is built in one function in the lead sink (`packages/api/src/leads/sink.ts`); check it against the
+endpoint and adjust that function only.
+
+## 8. Unchecked: Google Cloud acceptable use
+
+Scans make normal HTTP requests to third-party public websites. Google Cloud's acceptable use policy
+and its rules on outbound probing have NOT been checked for this. The owner must read them (and
+the terms for the project) before launch. A suspension is covered in `RUNBOOK.md`.
+
+## 9. Next
+
+Follow `RUNBOOK.md`, "First deploy". The checks in this repository are static only (they read these files);
+the firewall, the container build and the Docker interaction are verified on the live host with
+the checklist at the end of the runbook.

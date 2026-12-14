@@ -1,0 +1,164 @@
+#!/usr/sbin/nft -f
+#
+# Host firewall for the wp-audit server. NOT validated with `nft -c` or on a live host yet:
+# run `nft -c -f firewall.nft` before loading it, and follow RUNBOOK.md, "Verify on the live
+# host". Load with `nft -f /etc/nftables.d/wp-audit.nft` (or include it from /etc/nftables.conf).
+#
+# Layout
+#   input    default drop. Allows loopback, established, DHCP, ICMP, tcp 80/443 (and udp 443 for
+#            HTTP/3), and SSH only from Google's IAP range.
+#   output   default drop (host traffic). Drops metadata, private, loopback-other, link-local,
+#            CGNAT and IPv6 ULA/link-local destinations BEFORE the allow rules, then allows DNS
+#            to the named resolvers, NTP, and tcp 80/443 to the public internet.
+#   forward  Docker container traffic. Policy accept, so Docker's own rules still decide what is
+#            allowed. This chain only ADDS drops for traffic leaving the compose network
+#            (bridge wpaudit0): the same blocked ranges, plus a whitelist of ports.
+#
+# How this interacts with Docker
+#   Docker keeps its own rules (iptables-nft: tables ip/ip6 "filter" and "nat", chains FORWARD,
+#   DOCKER-USER, DOCKER-FORWARD, ...). This file is a separate nft table, so Docker does not
+#   overwrite it and it does not overwrite Docker. Both attach to the same netfilter forward
+#   hook; the chain with the lower priority number runs first. Ours is -10, Docker's filter
+#   chains are at 0, so ours runs first, and a drop here is final (an accept here only ends
+#   THIS chain; Docker's chains still run afterwards). This is the equivalent of putting the
+#   rules in DOCKER-USER, without depending on iptables.
+#   Docker-published ports (80/443 on caddy) are DNATed in prerouting and then travel the
+#   forward hook, NOT the input hook. So the input chain below does not govern them; the
+#   forward rule "only 80/443 into the compose network" does. Compose publishes only those.
+#
+# GCP specifics (the target host)
+#   The metadata server (169.254.169.254) is also the VM's default DNS resolver and time
+#   source. We block it, so the host uses the public resolvers and NTP servers listed here
+#   (see host/harden.md: systemd-resolved and chrony settings; compose.yaml sets dns for the
+#   containers). The one exception ahead of the drop is DHCP (udp 68 -> 67), without which
+#   the VM can lose its address at lease renewal.
+#   The Google guest agent and gcloud on the host also use the metadata server. Blocking it
+#   means: SSH through IAP with a normal key in authorized_keys (not OS Login), and secrets
+#   pushed from the owner's workstation (gcp.md, mode A). Mode B (the VM pulls from Secret
+#   Manager) needs the optional root-only rule marked below.
+#   IPv6: the metadata server's IPv6 address (fd20:ce::254) is inside fc00::/7, so it is blocked.
+
+define RESOLVERS = { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 }
+define IAP_RANGE = 35.235.240.0/20
+
+table inet wp_audit_fw
+flush table inet wp_audit_fw
+
+table inet wp_audit_fw {
+
+	# Destinations that must never be reached from this host or its containers.
+	set blocked_v4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8,
+			10.0.0.0/8,
+			100.64.0.0/10,
+			127.0.0.0/8,
+			169.254.0.0/16,
+			172.16.0.0/12,
+			192.0.0.0/24,
+			192.168.0.0/16,
+			198.18.0.0/15,
+			224.0.0.0/3
+		}
+	}
+
+	set blocked_v6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			::/128,
+			::1/128,
+			::ffff:0:0/96,
+			64:ff9b::/96,
+			fc00::/7,
+			fe80::/10,
+			ff00::/8
+		}
+	}
+
+	chain input {
+		type filter hook input priority 0; policy drop;
+
+		iifname "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+
+		# DHCP replies (the DHCP server on GCP is the metadata address).
+		udp sport 67 udp dport 68 accept
+
+		# ICMP: path MTU and neighbour discovery must work; echo is rate limited.
+		ip protocol icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		ip protocol icmp icmp type echo-request limit rate 5/second accept
+		ip6 nexthdr icmpv6 icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		ip6 nexthdr icmpv6 icmpv6 type echo-request limit rate 5/second accept
+
+		# Web. (Docker-published ports bypass this hook, see the header.)
+		tcp dport { 80, 443 } accept
+		udp dport 443 accept
+
+		# SSH only from Google's IAP TCP-forwarding range. The VPC firewall rule for the same
+		# range is the first gate (gcp.md); this is the second. Delete the line if SSH is not used.
+		ip saddr $IAP_RANGE tcp dport 22 accept
+	}
+
+	chain output {
+		type filter hook output priority 0; policy drop;
+
+		oifname "lo" accept
+		ct state established,related accept
+
+		# DHCP to the metadata/DHCP server and the broadcast address. Port 67 only.
+		ip daddr { 169.254.169.254, 255.255.255.255 } udp sport 68 udp dport 67 accept
+
+		# OPTIONAL, mode B only (the VM fetches its own secrets): uncomment while deploying,
+		# then comment out again and reload. Root-only, tcp 80, metadata server only.
+		# ip daddr 169.254.169.254 meta skuid 0 tcp dport 80 accept
+
+		# Blocked destinations. These come BEFORE every allow rule below.
+		ip daddr 169.254.169.254 counter drop
+		ip daddr @blocked_v4 counter drop
+		ip6 daddr @blocked_v6 counter drop
+
+		# DNS only to the named resolvers.
+		ip daddr $RESOLVERS udp dport 53 accept
+		ip daddr $RESOLVERS tcp dport 53 accept
+		# NTP to any public server (chrony uses pool servers, see harden.md).
+		udp dport 123 accept
+		# Web: apt, Wordfence feed, Resend, Turnstile, PageSpeed, the lead endpoint, and the
+		# scans themselves all go over 80/443 (scans are made by the container, via forward).
+		tcp dport { 80, 443 } accept
+	}
+
+	chain forward {
+		# Priority -10: before Docker's own filter chains (priority 0). Policy accept: Docker's
+		# rules decide everything this chain does not drop.
+		type filter hook forward priority -10; policy accept;
+
+		ct state established,related accept
+
+		# Caddy <-> api on the compose bridge (172.30.0.0/24 is private, so say it first).
+		iifname "wpaudit0" oifname "wpaudit0" accept
+
+		# Inbound to the compose network: only 80 and 443 (what compose publishes).
+		iifname != "wpaudit0" oifname "wpaudit0" ct state new meta l4proto { tcp, udp } th dport != { 80, 443 } drop
+
+		# Egress from the compose network: same blocked ranges as the host, before any allow.
+		iifname "wpaudit0" ip daddr 169.254.169.254 counter drop
+		iifname "wpaudit0" ip daddr @blocked_v4 counter drop
+		iifname "wpaudit0" ip6 daddr @blocked_v6 counter drop
+
+		# Then only DNS (to the resolvers in compose.yaml), NTP and web ports.
+		iifname "wpaudit0" ip daddr $RESOLVERS udp dport 53 accept
+		iifname "wpaudit0" ip daddr $RESOLVERS tcp dport 53 accept
+		iifname "wpaudit0" udp dport 123 accept
+		iifname "wpaudit0" tcp dport { 80, 443 } accept
+		iifname "wpaudit0" udp dport 443 accept
+
+		# Anything else leaving the compose network.
+		iifname "wpaudit0" counter drop
+	}
+}

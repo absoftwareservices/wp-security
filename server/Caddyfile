@@ -1,0 +1,61 @@
+# The API hostname comes from API_HOSTNAME (compose passes it in). Caddy gets the certificate
+# for it automatically, so DNS for that name must point at this server first.
+{
+	# No trusted_proxies anywhere: Caddy is the only proxy, so it uses the TCP peer address as
+	# the client address and overwrites any X-Forwarded-For a client sends. The api trusts
+	# only the Caddy network (TRUSTED_PROXY_CIDRS in compose.yaml).
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 20s
+			idle 60s
+		}
+	}
+}
+
+{$API_HOSTNAME} {
+	encode zstd gzip
+
+	# Report links carry a secret token in the PATH (/report/<token>). Access-log entries for
+	# those paths are skipped entirely, so a token never lands in a log file. This also covers
+	# the redirect and error cases for that path.
+	@report path /report/*
+	log_skip @report
+
+	# Every other request is logged without query string, credentials, cookies or Referer.
+	# Request and response bodies are never logged (Caddy does not log bodies).
+	log {
+		output stdout
+		format filter {
+			wrap json
+			request>uri regexp \?.*$ ""
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>X-Inbound-Token delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+
+	# Headers for a JSON API. HSTS is on without includeSubDomains or preload: preload is a
+	# separate commitment the owner makes later, if ever. The app adds nosniff and
+	# no-referrer itself; repeated here so they hold for Caddy's own error responses too.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# The api's own body limit is 16 KiB; this stops oversize bodies before they reach it.
+	request_body {
+		max_size 32KB
+	}
+
+	reverse_proxy api:8080 {
+		# Do not pass the client's own X-Forwarded-* through unchanged.
+		header_up X-Forwarded-For {remote_host}
+		# No active health check on purpose: /healthz answers 503 when the vulnerability
+		# snapshot is stale, and that must not take the whole API offline.
+	}
+}
