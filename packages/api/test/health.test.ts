@@ -21,17 +21,19 @@ describe('GET /healthz vulnData', () => {
     });
   });
 
-  it('4-day-old snapshot: 503, stale true, sends no alert', async () => {
-    const alerts: string[] = [];
+  it('4-day-old snapshot: 503 every time, route is silent and read-only', async () => {
     const h = makeHarness({ env: KEY });
     h.vulnHolder.replace(await at('2026-12-09T10:00:00.000Z'));
-    const res = await h.app.inject({ url: '/healthz' });
-    expect(res.statusCode).toBe(503);
-    expect(res.json().ok).toBe(false);
-    expect(res.json().vulnData.stale).toBe(true);
-    // The route only reads: repeated stale checks leave a sync alert spy uncalled.
-    for (let i = 0; i < 3; i++) await h.app.inject({ url: '/healthz' });
-    expect(alerts).toEqual([]);
+    const dump = () => JSON.stringify(h.rawDb.prepare('SELECT k, v FROM meta ORDER BY k').all());
+    const before = dump();
+    for (let i = 0; i < 5; i++) {
+      const res = await h.app.inject({ url: '/healthz' });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().ok).toBe(false);
+      expect(res.json().vulnData.stale).toBe(true);
+    }
+    expect(h.lines).toEqual([]);
+    expect(dump()).toBe(before);
   });
 
   it('key but no snapshot: 503 stale', async () => {
