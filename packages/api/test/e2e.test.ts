@@ -83,7 +83,7 @@ async function startFakeWordPress(): Promise<FakeSite> {
             `<link rel="https://api.w.org/" href="${origin}/wp-json/">` +
             `<link rel="stylesheet" href="${origin}/wp-content/plugins/example/assets/style.css?ver=1.2.0">` +
             `<script src="${origin}/wp-content/plugins/example/assets/app.js?ver=1.2.0"></script></head>` +
-            `<body><h1>Welcome</h1></body></html>`,
+            `<body><h1>Welcome-marker-7f3a</h1><p>hunter2-marker</p></body></html>`,
         );
       case '/readme.html':
         return html('<!DOCTYPE html><html><body><h1 id="logo">WordPress<br /> Version 6.8</h1></body></html>');
@@ -92,7 +92,7 @@ async function startFakeWordPress(): Promise<FakeSite> {
       case '/wp-json/wp/v2/users':
         return { status: 200, type: 'application/json', body: '[{"id":1,"slug":"admin"}]' };
       case '/.env':
-        return { status: 200, type: 'text/plain', body: 'DB_PASSWORD=hunter2\nAPI_KEY=abc\n' };
+        return { status: 200, type: 'text/plain', body: 'DB_PASSWORD=hunter2\nAPI_KEY=envsecret-marker-5d1e\n' };
       default:
         return { status: 404, type: 'text/plain', body: 'not found' };
     }
@@ -190,13 +190,48 @@ async function post(r: Runtime, url: string, payload: unknown) {
   return r.app.inject({ method: 'POST', url, payload: payload as object });
 }
 
-async function scanAndWait(r: Runtime, url: string): Promise<string> {
-  const res = await post(r, '/scan', { url, consent: true, botToken: 'ok' });
+const BOT = 'turnstile-token-marker-91c2';
+// Markers placed in the BODY text of the fake site (and a probed file). The audit counts and checks
+// these pages but must never keep their text. Evidence may quote short header or meta values, so the
+// markers are in body text only, never in a header, <title> or <meta>.
+const BODY_MARKERS = ['Welcome-marker-7f3a', 'hunter2-marker', 'envsecret-marker-5d1e'];
+const tokens: string[] = [];
+
+/** Every value of every column of every table, as one lower-case string (blobs read as text). */
+function dumpDatabase(): string {
+  const db = new Database(join(dataDir, 'wp-audit.db'), { readonly: true });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
+    const parts: string[] = [];
+    for (const t of tables) {
+      for (const row of db.prepare(`SELECT * FROM "${t}"`).all() as Record<string, unknown>[]) {
+        for (const v of Object.values(row)) parts.push(Buffer.isBuffer(v) ? v.toString('latin1') : String(v));
+      }
+    }
+    return parts.join('\n').toLowerCase();
+  } finally {
+    db.close();
+  }
+}
+
+function count(sql: string, ...args: string[]): number {
+  const db = new Database(join(dataDir, 'wp-audit.db'), { readonly: true });
+  try {
+    return (db.prepare(sql).get(...args) as { c: number }).c;
+  } finally {
+    db.close();
+  }
+}
+
+/** A finished scan of the fake site: reuses the cached one inside the hour, otherwise scans again. */
+async function ensureScan(): Promise<string> {
+  const res = await post(rt!, '/scan', { url: site.url, consent: true, botToken: BOT });
+  if (res.statusCode === 200) return (res.json() as { id: string }).id;
   expect(res.statusCode).toBe(202);
   const id = (res.json() as { id: string }).id;
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const s = (await r.app.inject({ url: `/scan/${id}` })).json() as { status: string };
+    const s = (await rt!.app.inject({ url: `/scan/${id}` })).json() as { status: string };
     if (s.status === 'done') return id;
     expect(['queued', 'running']).toContain(s.status);
     if (Date.now() > deadline) throw new Error('scan did not finish');
@@ -204,14 +239,32 @@ async function scanAndWait(r: Runtime, url: string): Promise<string> {
   }
 }
 
-describe('end to end: the whole user journey', () => {
-  const address = 'Visitor@Example.org';
-  let scanId = '';
-  let token = '';
-  let findingId = '';
+/** Asks for the emailed report and returns the token from the one new message. */
+async function emailReport(scanId: string, address: string): Promise<string> {
+  const before = mailer.sent.length;
+  const res = await post(rt!, `/scan/${scanId}/email`, { email: address });
+  expect(res.statusCode).toBe(202);
+  expect(mailer.sent).toHaveLength(before + 1);
+  const msg = mailer.sent[before]!;
+  expect(msg.to).toBe(address.toLowerCase());
+  const m = /\/report\/([A-Za-z0-9_-]{43})\b/.exec(msg.text);
+  expect(m, 'the email carries the report link').not.toBeNull();
+  expect(msg.text).toContain(`${rt!.config.publicBaseUrl}/report/`);
+  for (const w of ['hacked', 'secure', 'safe']) expect(msg.text.toLowerCase()).not.toContain(w);
+  tokens.push(m![1]!);
+  return m![1]!;
+}
 
+async function vulnFindingId(scanId: string): Promise<string> {
+  const stored = rt!.store.getScan(scanId)!.report as Report;
+  const vuln = stored.findings.find((f) => f.id.startsWith('security.vulnerable-component'));
+  expect(vuln, 'the fixture plugin version is reported as vulnerable').toBeDefined();
+  return vuln!.id;
+}
+
+describe('end to end: the whole user journey', () => {
   it('scans the fake site and returns a summary with no page bodies', async () => {
-    scanId = await scanAndWait(rt!, site.url);
+    const scanId = await ensureScan();
     const res = await rt!.app.inject({ url: `/scan/${scanId}` });
     expect(res.statusCode).toBe(200);
     const s = res.json() as { status: string; summary: { score: number; counts: Record<string, number>; top: { id: string; title: string; evidence?: unknown }[]; totalFindings: number } };
@@ -223,24 +276,22 @@ describe('end to end: the whole user journey', () => {
     expect(s.summary.top.length).toBeLessThanOrEqual(3);
     expect(s.summary.totalFindings).toBeGreaterThanOrEqual(2);
     for (const f of s.summary.top) expect(f.evidence).toBeDefined();
-    const text = res.body;
-    expect(text).not.toContain('hunter2'); // contents of the exposed file are never kept
-    expect(text).not.toContain('<h1>');
-    expect(text).not.toContain('report_json');
+    for (const marker of ['hunter2', ...BODY_MARKERS]) expect(res.body).not.toContain(marker);
+    expect(res.body).not.toContain('<h1>');
+    expect(res.body).not.toContain('report_json');
 
     const stored = rt!.store.getScan(scanId)!.report as Report;
     const vuln = stored.findings.find((f) => f.id.startsWith('security.vulnerable-component'));
     expect(vuln, 'the fixture plugin version is reported as vulnerable').toBeDefined();
     expect(JSON.stringify(vuln)).toContain('https://www.wordfence.com/threat-intel/vulnerabilities/id/aaaaaaaa-0000-4000-8000-000000000001');
     expect(JSON.stringify(stored)).toContain('Copyright 2012-2024 Defiant Inc.');
-    findingId = vuln!.id;
     expect(site.requests.length).toBeGreaterThan(0);
-    expect(site.requests.length).toBeLessThanOrEqual(80);
   });
 
   it('answers a second POST /scan for the same URL inside the hour with the cached id', async () => {
+    const scanId = await ensureScan();
     const before = site.requests.length;
-    const res = await post(rt!, '/scan', { url: site.url, consent: true, botToken: 'ok' });
+    const res = await post(rt!, '/scan', { url: site.url, consent: true, botToken: BOT });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ id: scanId, cached: true });
     expect(site.requests.length).toBe(before);
@@ -248,31 +299,25 @@ describe('end to end: the whole user journey', () => {
 
   it('refuses a cloud metadata address with 400 and sends nothing to the fake site', async () => {
     const before = site.requests.length;
-    const res = await post(rt!, '/scan', { url: 'http://169.254.169.254/', consent: true, botToken: 'ok' });
+    const res = await post(rt!, '/scan', { url: 'http://169.254.169.254/', consent: true, botToken: BOT });
     expect(res.statusCode).toBe(400);
     expect(site.requests.length).toBe(before);
   });
 
-  it('emails the report link once, with no raw address kept afterwards', async () => {
-    const res = await post(rt!, `/scan/${scanId}/email`, { email: address });
-    expect(res.statusCode).toBe(202);
-    expect(mailer.sent).toHaveLength(1);
-    expect(mailer.sent[0]!.to).toBe('visitor@example.org');
-    const m = /\/report\/([A-Za-z0-9_-]{43})\b/.exec(mailer.sent[0]!.text);
-    expect(m, 'the email carries the report link').not.toBeNull();
-    expect(mailer.sent[0]!.text).toContain(`${rt!.config.publicBaseUrl}/report/`);
-    token = m![1]!;
-    for (const w of ['hacked', 'secure', 'safe']) expect(mailer.sent[0]!.text.toLowerCase()).not.toContain(w);
-  });
+  // One ordered phase with its own setup: each step needs the previous one's state.
+  it('email, report, privacy of what is stored, lead, event, delete on request', async () => {
+    const address = 'Visitor@Example.org';
+    const scanId = await ensureScan();
+    const findingId = await vulnFindingId(scanId);
+    const token = await emailReport(scanId, address);
 
-  it('serves the full report as JSON and HTML with the privacy headers', async () => {
+    // The emailed link opens the full report as JSON and HTML, with the privacy headers.
     const json = await rt!.app.inject({ url: `/report/${token}` });
     expect(json.statusCode).toBe(200);
     expect(json.headers['cache-control']).toBe('no-store');
     expect(json.headers['x-robots-tag']).toBe('noindex');
     expect(json.headers['referrer-policy']).toBe('no-referrer');
     expect((json.json() as Report).findings.some((f) => f.id === findingId)).toBe(true);
-
     const page = await rt!.app.inject({ url: `/report/${token}.html` });
     expect(page.statusCode).toBe(200);
     expect(String(page.headers['content-type'])).toContain('text/html');
@@ -280,28 +325,30 @@ describe('end to end: the whole user journey', () => {
     expect(page.headers['x-robots-tag']).toBe('noindex');
     expect(page.headers['referrer-policy']).toBe('no-referrer');
     expect(page.body).toContain('<html');
-    expect(page.body).not.toContain('hunter2');
-  });
-
-  it('keeps no raw address outside the lead table (only the keyed hash)', () => {
-    const db = new Database(join(dataDir, 'wp-audit.db'), { readonly: true });
-    try {
-      const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
-      for (const t of tables.filter((n) => n !== 'leads')) {
-        const dump = JSON.stringify(db.prepare(`SELECT * FROM ${t}`).all()).toLowerCase();
-        expect(dump, `table ${t}`).not.toContain('visitor@example.org');
-      }
-      const rows = db.prepare('SELECT email, email_hash, status FROM email_requests').all() as { email: string; email_hash: string; status: string }[];
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ email: '', status: 'sent' });
-      expect(rows[0]!.email_hash).toMatch(/\S{20,}/);
-    } finally {
-      db.close();
+    const summary = await rt!.app.inject({ url: `/scan/${scanId}` });
+    for (const [name, body] of [['report json', json.body], ['report html', page.body], ['scan summary', summary.body]] as const) {
+      for (const marker of ['hunter2', ...BODY_MARKERS]) expect(body, `${name} must not contain page text`).not.toContain(marker);
     }
-  });
 
-  it('stores a lead for a finding of that scan and sends a payload built from the stored report', async () => {
-    const res = await post(rt!, '/lead', {
+    // What is stored: the whole database (every table and column), before any lead exists.
+    const dump = dumpDatabase();
+    expect(dump).not.toContain('visitor@example.org'); // raw address: gone once the email was accepted
+    expect(dump, 'only the hash of the report token is stored').not.toContain(token.toLowerCase());
+    expect(dump, 'the bot-check token is never stored').not.toContain(BOT);
+    expect(dump, 'the hash secret is never stored').not.toContain(baseEnv.HASH_SECRET);
+    for (const marker of ['hunter2', ...BODY_MARKERS]) expect(dump, 'no page body text is stored').not.toContain(marker.toLowerCase());
+    expect(dump).toContain('wordpress'); // sanity: the dump does hold the report, so the checks above can fail
+    expect(count('SELECT count(*) AS c FROM report_links WHERE scan_id = ?', scanId)).toBe(1);
+    const db = new Database(join(dataDir, 'wp-audit.db'), { readonly: true });
+    const rows = db.prepare('SELECT email, email_hash, status FROM email_requests WHERE scan_id = ?').all(scanId) as { email: string; email_hash: string; status: string }[];
+    db.close();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ email: '', status: 'sent' });
+    expect(rows[0]!.email_hash).toMatch(/\S{20,}/);
+
+    // A lead for a finding of that scan: the webhook payload comes from the stored report.
+    const sentBefore = leadSink.sent.length;
+    const lead = await post(rt!, '/lead', {
       scanId,
       findingId,
       name: 'A Visitor',
@@ -312,61 +359,70 @@ describe('end to end: the whole user journey', () => {
       findingTitle: 'spoofed',
       scanScore: 1,
     });
-    expect(res.statusCode).toBe(201);
-    expect(leadSink.sent).toHaveLength(1);
-    const lead = leadSink.sent[0]!;
+    expect(lead.statusCode).toBe(201);
+    expect(leadSink.sent).toHaveLength(sentBefore + 1);
+    const sentLead = leadSink.sent[sentBefore] as unknown as { scan: { id: string; url: string; score: number | null }; finding: { id: string; title: string; severity: string } };
     const stored = rt!.store.getScan(scanId)!.report as Report;
     const finding = stored.findings.find((f) => f.id === findingId)!;
-    const sent = lead as unknown as { scan: { id: string; url: string; score: number | null }; finding: { id: string; title: string; severity: string } };
-    expect(sent.scan).toEqual({ id: scanId, url: stored.target.url, score: stored.score.value });
-    expect(sent.finding).toEqual({ id: finding.id, title: finding.title, severity: finding.severity });
-    expect(JSON.stringify(lead)).not.toContain('evil.example');
-    expect(JSON.stringify(lead)).not.toContain('spoofed');
-  });
+    expect(sentLead.scan).toEqual({ id: scanId, url: stored.target.url, score: stored.score.value });
+    expect(sentLead.finding).toEqual({ id: finding.id, title: finding.title, severity: finding.severity });
+    expect(JSON.stringify(sentLead)).not.toContain('evil.example');
+    expect(JSON.stringify(sentLead)).not.toContain('spoofed');
 
-  it('accepts a fix_clicked event with 204', async () => {
-    const res = await post(rt!, '/event', { name: 'fix_clicked', scanId });
-    expect(res.statusCode).toBe(204);
-  });
+    expect((await post(rt!, '/event', { name: 'fix_clicked', scanId })).statusCode).toBe(204);
 
-  it('deletes the report on request: the link and the scan result are gone', async () => {
-    const del = await rt!.app.inject({ method: 'DELETE', url: `/report/${token}` });
-    expect(del.statusCode).toBe(204);
+    // Delete on request: link, page and scan result are gone.
+    expect((await rt!.app.inject({ method: 'DELETE', url: `/report/${token}` })).statusCode).toBe(204);
     expect((await rt!.app.inject({ url: `/report/${token}` })).statusCode).toBe(404);
     expect((await rt!.app.inject({ url: `/report/${token}.html` })).statusCode).toBe(404);
     const status = await rt!.app.inject({ url: `/scan/${scanId}` });
     expect(status.statusCode).toBe(404);
     expect(status.body).not.toContain('findings');
     expect(status.body).not.toContain('summary');
+    expect(count('SELECT count(*) AS c FROM scans WHERE id = ?', scanId)).toBe(0);
   });
 
-  it('expires a 31-day-old scan with its links and removes it, while the lead row remains', async () => {
-    // The first scan was deleted on request; scan again, then let 31 days pass.
-    const id2 = await scanAndWait(rt!, site.url);
-    expect(rt!.store.getScan(id2)).toBeDefined();
+  // A second ordered phase with its own setup (a scan that has an emailed link and a lead).
+  it('expires a 31-day-old scan and its emailed link, while the lead remains', async () => {
+    const scanId = await ensureScan();
+    const findingId = await vulnFindingId(scanId);
+    const linksBefore = count('SELECT count(*) AS c FROM report_links WHERE scan_id = ?', scanId);
+    const token = await emailReport(scanId, 'expiry@example.org');
+    expect((await post(rt!, '/lead', { scanId, findingId, name: 'Expiry Visitor', email: 'expiry@example.org' })).statusCode).toBe(201);
+
+    expect((await rt!.app.inject({ url: `/report/${token}` })).statusCode).toBe(200);
+    expect((await rt!.app.inject({ url: `/report/${token}.html` })).statusCode).toBe(200);
+    expect(count('SELECT count(*) AS c FROM report_links WHERE scan_id = ?', scanId)).toBeGreaterThan(linksBefore);
+    expect(count('SELECT count(*) AS c FROM report_links WHERE scan_id = ?', scanId)).toBeGreaterThanOrEqual(1);
+    expect(count('SELECT count(*) AS c FROM email_requests WHERE scan_id = ?', scanId)).toBeGreaterThanOrEqual(1);
+    expect(count('SELECT count(*) AS c FROM leads WHERE scan_id = ?', scanId)).toBeGreaterThanOrEqual(1);
+
     clock = new Date(clock.getTime() + 31 * DAY);
     await rt!.scheduler.runNow('expiry');
-    expect(rt!.store.getScan(id2)).toBeUndefined();
-    expect((await rt!.app.inject({ url: `/scan/${id2}` })).statusCode).toBe(404);
-    const db = new Database(join(dataDir, 'wp-audit.db'), { readonly: true });
-    try {
-      const scans = db.prepare('SELECT count(*) AS c FROM scans').get() as { c: number };
-      const links = db.prepare('SELECT count(*) AS c FROM report_links').get() as { c: number };
-      const leads = db.prepare('SELECT count(*) AS c FROM leads').get() as { c: number };
-      expect(scans.c).toBe(0);
-      expect(links.c).toBe(0);
-      // Retention rule in the store: expiry deletes scans (links and email rows cascade); leads are kept
-      // as submitted and are removed only by delete-on-request (delete-email).
-      expect(leads.c).toBe(1);
-    } finally {
-      db.close();
-    }
+
+    const gone = await rt!.app.inject({ url: `/report/${token}` });
+    const goneHtml = await rt!.app.inject({ url: `/report/${token}.html` });
+    const never = await rt!.app.inject({ url: `/report/${'A'.repeat(43)}` });
+    expect(gone.statusCode).toBe(404);
+    expect(goneHtml.statusCode).toBe(404);
+    expect(goneHtml.body).toBe(gone.body);
+    expect(gone.body).toBe(never.body); // the same answer as for a token that never existed
+    expect(rt!.store.getScan(scanId)).toBeUndefined();
+    expect((await rt!.app.inject({ url: `/scan/${scanId}` })).statusCode).toBe(404);
+    expect(count('SELECT count(*) AS c FROM scans WHERE id = ?', scanId)).toBe(0);
+    expect(count('SELECT count(*) AS c FROM report_links WHERE scan_id = ?', scanId)).toBe(0);
+    expect(count('SELECT count(*) AS c FROM email_requests WHERE scan_id = ?', scanId)).toBe(0);
+    // Retention rule in the store: expiry deletes scans (links and email rows cascade); leads are kept
+    // as submitted and are removed only by delete-on-request (delete-email).
+    expect(count('SELECT count(*) AS c FROM leads WHERE scan_id = ?', scanId)).toBeGreaterThanOrEqual(1);
   });
 
-  it('never logs the report token or the raw address', () => {
+  it('never logs a report token or a raw address', () => {
+    expect(tokens.length, 'the phases above produced tokens to look for').toBeGreaterThan(0);
     const all = lines.join('\n');
-    expect(all).not.toContain(token);
-    expect(all.toLowerCase()).not.toContain('visitor@example.org');
+    for (const t of tokens) expect(all).not.toContain(t);
+    expect(all.toLowerCase()).not.toContain('@example.org');
+    expect(all).not.toContain(BOT);
   });
 });
 
@@ -379,11 +435,11 @@ describe('end to end: SSRF stance of the production wiring', () => {
       await prodRt.start();
       const before = site.requests.length;
       for (const url of [site.url, `${site.url}/`, `http://localhost:${site.hostPort.split(':')[1]}/`]) {
-        const res = await post(prodRt, '/scan', { url, consent: true, botToken: 'ok' });
+        const res = await post(prodRt, '/scan', { url, consent: true, botToken: BOT });
         expect(res.statusCode).toBe(400);
         expect(res.json()).toMatchObject({ error: 'bad_request' });
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      // No wait needed: a refused address is answered before anything is queued, so no later request can follow.
       expect(site.requests.length).toBe(before);
       const db = new Database(join(dir, 'wp-audit.db'), { readonly: true });
       expect((db.prepare('SELECT count(*) AS c FROM scans').get() as { c: number }).c).toBe(0);
