@@ -23,7 +23,9 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 | GET | `/healthz` | Liveness and vulnerability-data freshness | 200, 503 when a Wordfence key is configured and the snapshot is older than 3 days |
 | GET | `/vuln-index.json` | The slim vulnerability index, **off by default** (`PUBLIC_VULN_INDEX=false`) | 200 when enabled, 404 otherwise |
 
-Report responses carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
+Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE.
+
+**The emailed report link currently returns JSON.** The link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. The website's report page (a later plan) has to take over that address before the service is launched: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
 
 ## Abuse limits
 
@@ -33,9 +35,9 @@ The limits are fixed in code. The values below are the defaults and the bot chec
 |---|---|
 | Bot check (Cloudflare Turnstile) | on every new scan (a cached result needs none) |
 | Scans per client address | 5 per hour, 20 per day |
-| Scans per target domain (all clients together) | 3 per hour; one running scan per domain at a time |
+| Scans per target host (all clients together; `www.` ignored) | 3 per hour; one running scan per host at a time |
 | Cached result | one scan per URL per hour (`CACHE_MINUTES`) |
-| Concurrent scans / waiting queue | 2 / 20 (`CONCURRENCY`, `MAX_QUEUE`); a full queue answers 503 with a retry hint and stores nothing |
+| Concurrent scans / waiting queue | 2 / 20 (`CONCURRENCY`, `MAX_QUEUE`); a full queue answers 503 with a retry hint, stores nothing and does not count against the per-client or per-host limits (the bot check is still used) |
 | Report emails | 3 per client address per hour; 3 per email address per day |
 | Lead submissions | 5 per client address per hour |
 | Analytics events | 60 per client address per hour |
@@ -49,7 +51,7 @@ Targets are refused when they point at the server's own network: private, loopba
 - Report links: only a hash of the link token is stored.
 - Email addresses: the raw address is kept only until the email provider accepts the report email. Afterwards only a keyed hash is kept (used for limits and for delete-on-request). Client addresses are kept only as keyed hashes.
 - Leads ("Fix this for me"): kept as submitted (name, email, note, the scan URL, score and finding title and severity), and forwarded to `LEAD_WEBHOOK_URL`. The 30-day expiry does not remove leads; they are removed on request.
-- Deletion on request: a report link holder can `DELETE /report/:token`. For an email address, the operator runs the delete-email script, which removes that address's email requests and leads:
+- Deletion on request: a report link holder can `DELETE /report/:token`. For an email address, the operator runs the delete-email script. It removes the scans that address asked a report for (their report links and email requests go with them) and that address's leads, in one transaction, so the report stops being reachable. A cached scan that two people both asked for is deleted for both; they can run a new scan:
 
 ```sh
 pnpm --filter @absoftware/wp-audit-api build
@@ -57,7 +59,7 @@ HASH_SECRET=... DATA_DIR=... (the other required variables) \
   node packages/api/dist/delete-email.js someone@example.org
 ```
 
-  It reads the same variables as the service and prints counts only, never the address. There is no script yet to delete by site domain; see the release checklist.
+  It reads the same variables as the service and prints counts only (`deleted: scans: N, email requests: N, leads: N`), never the address. It can be run again safely; a second run reports zeros. There is no script yet to delete by site domain; see the release checklist.
 - Secrets come only from the environment (or a secrets file mounted outside the repository). They are not logged, returned or stored in the database.
 - Backups are a copy of the database (see the runbook), so they hold the same data until they are pruned.
 
@@ -67,10 +69,10 @@ Read once at start. A missing or invalid value stops the start and the message n
 
 | Variable | Required | Default | Secret | Meaning |
 |---|---|---|---|---|
-| `NODE_ENV` | no | none | no | `production` makes `TURNSTILE_SECRET` and `RESEND_API_KEY` mandatory. Outside production, without a Turnstile secret every bot check fails, and without an email key no email is sent |
+| `NODE_ENV` | no | none | no | `production` makes `TURNSTILE_SECRET`, `RESEND_API_KEY`, `LEAD_WEBHOOK_URL` and `LEAD_WEBHOOK_TOKEN` mandatory. Outside production, without a Turnstile secret every bot check fails, and without an email key no email is sent |
 | `PORT` | no | `8080` | no | Listen port |
 | `HOST` | no | `0.0.0.0` | no | Listen address |
-| `PUBLIC_BASE_URL` | yes | none | no | Public address of this service; used in report links in emails |
+| `PUBLIC_BASE_URL` | yes | none | no | Public address of this service; used in report links in emails. `https`, or `http` only for `localhost`, `127.0.0.1` or `[::1]` |
 | `WEBSITE_ORIGIN` | yes | none | no | The one origin allowed cross-origin access (`https://...`, or `http://localhost` for local work) |
 | `DATA_DIR` | yes | none | no | Directory for the database, the vulnerability snapshot and backups (mode 0700) |
 | `MAIL_FROM` | yes | none | no | From address for report emails (the domain must be verified at the email provider) |
@@ -81,21 +83,21 @@ Read once at start. A missing or invalid value stops the start and the message n
 | `CACHE_MINUTES` | no | `60` | no | Result cache window; 0 turns it off |
 | `RETENTION_DAYS` | no | `30` | no | Days a scan, its report and links are kept |
 | `SCANNER_IPS` | no | empty | no | Comma-separated outgoing addresses of the scanner, for the explainer page |
-| `DENY_DOMAINS` | no | empty | no | Comma-separated domains (and their subdomains) that can never be scanned, for opt-outs |
+| `DENY_DOMAINS` | no | empty | no | Comma-separated domains (and their subdomains) that can never be scanned, for opt-outs. Entries are normalised like scan targets (lower case, `www.` and trailing dot removed, internationalised names as punycode: `bücher.de` matches `xn--bcher-kva.de`); an invalid entry stops the start |
 | `PUBLIC_VULN_INDEX` | no | `false` | no | Serve `/vuln-index.json`. Keep `false` until Wordfence has confirmed in writing |
-| `LEAD_WEBHOOK_URL` | no | none | no | Where leads are posted as JSON (`https`, or local `http` for a test receiver). Without it leads wait in the database |
-| `ALERT_WEBHOOK_URL` | no | none | no | Where operational alerts (stale vulnerability data, failed jobs) are posted. Without it they are only logged |
+| `LEAD_WEBHOOK_URL` | production | none | no | Where leads are posted as JSON (`https`, or local `http` for a test receiver). Without it leads wait in the database |
+| `ALERT_WEBHOOK_URL` | no | none | no | Where operational alerts are posted: vulnerability sync failures, stale vulnerability data, a failed or missing backup, and lead forwarding that has been failing for over an hour (each at most once a day, with fixed text). Without it they are only logged |
 | `WORDFENCE_API_KEY` | no | none | yes | Wordfence Intelligence key for the daily feed download. Without it there is no vulnerability data and reports say so |
 | `PAGESPEED_API_KEY` | no | none | yes | Google PageSpeed Insights key. Without it the shared quota is used |
 | `TURNSTILE_SECRET` | production | none | yes | Cloudflare Turnstile secret key for the bot check |
 | `RESEND_API_KEY` | production | none | yes | Resend API key for report emails |
-| `LEAD_WEBHOOK_TOKEN` | no | none | yes | Bearer token sent to `LEAD_WEBHOOK_URL`; use a token that can only create leads |
+| `LEAD_WEBHOOK_TOKEN` | production | none | yes | Token sent to `LEAD_WEBHOOK_URL` in the `X-Inbound-Token` header; use a token that can only create leads |
 
 The deployment files (`server/.env.example`) add a few host-only variables for Caddy and backups; they are described in the runbook.
 
 ## Background jobs
 
-Run in the same process: vulnerability feed download (daily, keeps the last good snapshot on any failure and shows its date in reports), expiry (hourly), failed email and lead retries (every 15 minutes), backup (daily, last 7 kept), and a stale-snapshot alert (once a day when the snapshot is over 3 days old). Scans left running by a crash are marked failed at start-up.
+Run in the same process: vulnerability feed download (daily, keeps the last good snapshot on any failure and shows its date in reports), expiry (hourly), failed email and lead retries (every 15 minutes), backup (daily and at start when today's file is missing, last 7 kept; a failed backup, or a newest backup over 36 hours old, raises the `backup failed` alert), and a stale-snapshot alert (once a day when the snapshot is over 3 days old). A failed or rate-limited vulnerability download is tried again after 1 to 12 hours instead of waiting a day. When a lead has been waiting over an hour, a `lead forwarding is failing` alert says how many are pending and, when known, the last HTTP status (never the body or any lead data). Scans left running by a crash are marked failed at start-up.
 
 ## Run locally
 

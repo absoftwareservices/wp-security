@@ -179,7 +179,7 @@ deploy and at every rotation:
     'sudo sh -c "umask 077; cat > /etc/wp-audit/api.env"'
 ```
 
-Leave `LEAD_WEBHOOK_TOKEN` out if you do not use lead delivery (section 7). These six are every secret the
+In production the service refuses to start without `LEAD_WEBHOOK_TOKEN` and `LEAD_WEBHOOK_URL` (section 7): a lead that cannot be forwarded would otherwise wait unseen. These six are every secret the
 service holds; the runbook's rotation steps cover exactly these variables.
 
 **Mode B (optional; weakens the metadata block): the VM pulls.** `host/load-secrets.sh` reads a fixed list of

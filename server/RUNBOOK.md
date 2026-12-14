@@ -134,6 +134,10 @@ request-body logging anywhere.
 3 days old (or missing). Meaning: the daily sync has been failing; scans still run on the last good snapshot and
 reports show "vulnerability data last updated <date>", but the data ages. The service also raises an
 alert (to `ALERT_WEBHOOK_URL` if set, always to the log) once a day while stale.
+The same alert channel also reports, each at most once a day with fixed text: `backup failed` (the backup job failed, or the
+newest file in `<data>/backups` is over 36 hours old), `lead forwarding is failing: N pending` (a lead has waited over an hour;
+it may add the last HTTP status, for example 401 for a wrong token) and a failed vulnerability download. A failed or
+rate-limited download is retried after 1 to 12 hours.
 
 Caddy has no active health check, so a stale snapshot does not take the API offline. Docker's own
 healthcheck will show `unhealthy`; the restart policy does not restart on that.
@@ -144,11 +148,11 @@ the next daily run or a restart recovers it.
 
 ## Restore a backup
 
-The service writes `<data>/backups/YYYY-MM-DD.sqlite` itself every day and keeps 7. `host/backup.sh` copies the newest one off the
+The service writes `<data>/backups/YYYY-MM-DD.sqlite` itself every day (and at start, when today's file is missing) and keeps 7. `host/backup.sh` copies the newest one off the
 server with `rclone copyto` (to `BACKUP_REMOTE`, encrypted with `age` first when `BACKUP_AGE_RECIPIENT` is set, and the bucket's
 default encryption either way). The VM's identity for this is write-only (create objects only), so it cannot read back or delete. Cron (root):
 `30 4 * * * set -a; . /etc/wp-audit/backup.env; set +a; /opt/wp-audit/server/host/backup.sh`.
-Check that the script exits non-zero and says why when `BACKUP_REMOTE` is unset, and, from your workstation, that `gcloud storage ls` shows today's file.
+The script also exits 1 with a message on stderr when the newest file is older than 36 hours, so a stale copy is never shipped quietly. Check that the script exits non-zero and says why when `BACKUP_REMOTE` is unset, and, from your workstation, that `gcloud storage ls` shows today's file.
 
 Restore (replaces all current data; you lose anything newer than the backup):
 
@@ -203,9 +207,12 @@ sudo docker compose --env-file /etc/wp-audit/compose.env exec api \
   node packages/api/dist/delete-email.js person@example.org
 ```
 
-It prints only counts (`deleted: emails: N, leads: N`), never the address, and uses the same `HASH_SECRET`. Raw
-addresses are kept only until the mail provider accepts the report email; after that, only a keyed hash exists, and the
-script removes by that hash plus the lead records. Then:
+It prints only counts (`deleted: scans: N, email requests: N, leads: N`), never the address, and uses the same
+`HASH_SECRET`. Raw addresses are kept only until the mail provider accepts the report email; after that, only a keyed
+hash exists, and the script removes by that hash. In one transaction it deletes the scans that address asked a report for
+(their report links and email requests go with them, so the report link stops working) and the address's leads. It can be
+run again: a second run prints zeros. A cached scan that two people both asked for is deleted for both of them; that is
+acceptable, they can run a new scan. Then:
 
 - Tell the person it is done and what could not be removed (see the next point).
 - Backups made before the deletion still hold the data until they expire (7 daily copies on the box, plus the

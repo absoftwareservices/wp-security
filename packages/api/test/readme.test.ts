@@ -54,4 +54,18 @@ describe('packages/api/README.md', () => {
     expect(readme).not.toMatch(/\b(guarantee[sd]?|unhackable|bulletproof)\b/i);
     expect(readme).not.toMatch(/\b(is|are|be|stays?|fully) (secure|safe)\b/i);
   });
+
+  it('says the emailed link returns JSON for now, and the release checklist gates the launch on the report page', () => {
+    expect(readme).toMatch(/emailed report link currently returns JSON/);
+    expect(readme).toMatch(/`\.html` form returns the HTML/);
+    const checklist = readFileSync(new URL('../../../docs/RELEASE-CHECKLIST.md', import.meta.url), 'utf8');
+    expect(checklist).toMatch(/- \[ \] Do not launch before Plan 3's report page exists/);
+    expect(checklist).toContain("the checklist item 'the link opens'");
+  });
+
+  it('names the right header for the lead token and the current alert coverage', () => {
+    expect(readme).toContain('`X-Inbound-Token`');
+    expect(readme).not.toMatch(/Bearer token/);
+    expect(readme).not.toMatch(/failed jobs/);
+  });
 });

@@ -35,6 +35,10 @@ Internal. This lists what has NOT been checked against the real world yet. The a
 
 Internal. `packages/api` and `server/` are tested offline (loopback fake site, fakes for every outside service) and the server files are checked statically. Nothing below has been done against a real host or real service yet. See `packages/api/README.md`, `server/RUNBOOK.md` and `server/gcp.md`.
 
+### Launch gate
+
+- [ ] Do not launch before Plan 3's report page exists and the emailed link (`PUBLIC_BASE_URL`/report/<token>) points at it (today it returns JSON); the checklist item 'the link opens' must be checked against the real page. Until then only `/report/<token>.html` shows a page.
+
 ### Decisions and accounts
 
 - [ ] Reserve the static external IP before DNS, and publish it as `SCANNER_IPS` together with the explainer page and its opt-out instructions, before the first public scan.
@@ -61,7 +65,8 @@ Internal. `packages/api` and `server/` are tested offline (loopback fake site, f
 - [ ] A lead submitted from a real report reaches the HQ endpoint with the token, as JSON, and a wrong token leaves the lead pending (watch the logs).
 - [ ] Take a backup, restore it on a different machine from the write-only setup (restore drill), and open the restored database.
 - [ ] Add uptime monitoring on `/healthz` and an alert for the stale-snapshot message.
-- [ ] Delete on request, both forms: `DELETE /report/<token>` and the delete-email script against the live database.
+- [ ] Delete on request, both forms: `DELETE /report/<token>` (from the website's origin too: the browser preflight must allow DELETE) and the delete-email script against the live database; after the script, the emailed link answers 404.
+- [ ] Backups: after a restart on the same day the service does not write a second file; with the job made to fail, a `backup failed` alert arrives; `backup.sh` refuses a newest file older than 36 hours.
 
 ### Open gaps
 
