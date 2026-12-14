@@ -265,22 +265,25 @@ live-host checks. Use the `cf` CLI for record changes (the owner's own account).
 
 ## 7. Lead delivery to the HQ endpoint
 
-Leads are POSTed to the existing HQ endpoint `/api/inbound/lead` with the header `X-Inbound-Token`.
-Two variables, both in `api.env`:
+Leads are POSTed to HQ's inbound lead endpoint, `POST /api/inbound/lead`, with the header
+`X-Inbound-Token`. The JSON body is `{name, email, company, phone, website, message, page, hp}`; the
+scanner builds it in `toHqBody` (`packages/api/src/leads/sink.ts`) and always sends `website` empty
+(the scanned URL is a labelled line in `message`). Three variables, all in `api.env`:
 
-- `LEAD_WEBHOOK_URL`: the full https URL of that endpoint.
-- `LEAD_WEBHOOK_TOKEN`: the token sent as `X-Inbound-Token`.
+- `LEAD_WEBHOOK_FORMAT=hq`: selects HQ's body format (the default `generic` is not HQ's).
+- `LEAD_WEBHOOK_URL=https://hq.absoftwareservices.com/api/inbound/lead`
+- `LEAD_WEBHOOK_TOKEN`: HQ's separate `HQ_INBOUND_LEAD_TOKEN`, sent as `X-Inbound-Token`.
 
 Be clear about what this is: that token is a credential for ANOTHER company system. It is an
 exception to the rule that the service holds no other company credentials, accepted only if the
-owner chooses it. If you do: create a dedicated token for this service whose permission is to
-create leads and nothing else, store it in Secret Manager like the others, and revoke it if the VM is
-ever suspected. Without it, leave both variables empty and leads are stored in the service's own
+owner chooses it. It is HQ's own separate lead token (`HQ_INBOUND_LEAD_TOKEN`), which permits creating
+leads and nothing else. Store it in Secret Manager like the others, and rotate it in HQ if the VM is
+ever suspected. Without it, leave the variables empty and leads are stored in the service's own
 database only.
 
-The JSON contract of that endpoint (field names, required fields) is NOT confirmed. The request
-body is built in one function in the lead sink (`packages/api/src/leads/sink.ts`); check it against the
-endpoint and adjust that function only.
+Failure handling: an HTTP 5xx, 408, 429 or network error is retried every 15 minutes. Any other 4xx
+answer is permanent: the lead is kept in the database, marked failed, never retried, and one alert is
+raised for it (fixed text, no lead data). `POST /lead` also refuses any address HQ would reject.
 
 ## 8. Unchecked: Google Cloud acceptable use
 

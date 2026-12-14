@@ -59,17 +59,27 @@ describe('summarize', () => {
     const reason = 'the site did not show its pages to this scan (a bot-check page), so nothing could be checked';
     const s = summarize(stopped('access.blocked', reason));
     expect(s.score).toBeNull();
-    expect(s.notScored).toEqual({ reason, checkId: 'access.blocked' });
+    expect(s.notScored).toEqual({ reason: 'The site did not show its pages to this scan (a bot-check page), so nothing could be checked', checkId: 'access.blocked' });
   });
 
   it('gives the reason for an unreachable scan', () => {
     const reason = 'the homepage could not be read (timeout), so nothing could be checked';
-    expect(summarize(stopped('access.unreachable', reason)).notScored).toEqual({ reason, checkId: 'access.unreachable' });
+    expect(summarize(stopped('access.unreachable', reason)).notScored).toEqual({ reason: 'The homepage could not be read (timeout), so nothing could be checked', checkId: 'access.unreachable' });
   });
 
   it('gives the reason for a not-WordPress scan', () => {
     const reason = "this address doesn't look like a WordPress site, so no WordPress checks were run";
-    expect(summarize(stopped('detect.wordpress', reason, { wordpress: { detected: false, signals: [] } })).notScored).toEqual({ reason, checkId: 'detect.wordpress' });
+    expect(summarize(stopped('detect.wordpress', reason, { wordpress: { detected: false, signals: [] } })).notScored).toEqual({ reason: "This address doesn't look like a WordPress site, so no WordPress checks were run", checkId: 'detect.wordpress' });
+  });
+
+  it('makes the reason web-friendly: drops a trailing --force hint and capitalises, nothing else', () => {
+    const wp = "this address doesn't look like a WordPress site, so no WordPress checks were run (use --force to run them anyway)";
+    expect(summarize(stopped('detect.wordpress', wp)).notScored?.reason).toBe("This address doesn't look like a WordPress site, so no WordPress checks were run");
+    const blocked = 'the site did not show its pages to this scan (a bot-check page), so nothing could be checked';
+    expect(summarize(stopped('access.blocked', blocked)).notScored?.reason).toBe('The site did not show its pages to this scan (a bot-check page), so nothing could be checked');
+    const unreachable = 'the homepage could not be read (timeout), so nothing could be checked';
+    expect(summarize(stopped('access.unreachable', unreachable)).notScored?.reason).toBe('The homepage could not be read (timeout), so nothing could be checked');
+    expect(summarize(stopped('scan.time', 'Out of time (see the notes)')).notScored?.reason).toBe('Out of time (see the notes)');
   });
 
   it('prefers an access or WordPress entry over a scan budget entry, else the first entry', () => {
@@ -81,7 +91,7 @@ describe('summarize', () => {
         { checkId: 'access.blocked', group: 'general', reason: 'blocked' },
       ],
     });
-    expect(summarize(mixed).notScored).toEqual({ reason: 'blocked', checkId: 'access.blocked' });
+    expect(summarize(mixed).notScored).toEqual({ reason: 'Blocked', checkId: 'access.blocked' });
     const budget = makeReport([], {
       score: nul,
       couldntTell: [
@@ -89,7 +99,7 @@ describe('summarize', () => {
         { checkId: 'scan.time', group: 'general', reason: 'out of time' },
       ],
     });
-    expect(summarize(budget).notScored).toEqual({ reason: 'out of time', checkId: 'scan.time' });
+    expect(summarize(budget).notScored).toEqual({ reason: 'Out of time', checkId: 'scan.time' });
     expect('notScored' in summarize(makeReport([], { score: nul }))).toBe(false);
   });
 

@@ -14,7 +14,7 @@ Internal. This lists what has NOT been checked against the real world yet. The a
 
 ## Placeholders to replace
 
-- `EXPLAINER_URL`, `CTA_URL` and `SCORE_DOC_URL` in `packages/core/src/constants.ts` (currently example.com or an assumed GitHub address); the package scope `@absoftware/` and the tool name.
+- `CTA_URL` and `SCORE_DOC_URL` in `packages/core/src/constants.ts` (currently example.com or an assumed GitHub address). `EXPLAINER_URL` is now `https://absoftwareservices.com/wordpress-check`: that page now carries a "For site owners" block and must be live before launch (the report email and the scanner User-Agent link to it); the package scope `@absoftware/` and the tool name.
 - Publishing to npm or GitHub is a separate step the owner approves. `packages/core` and `packages/cli` are marked `"private": true` so nothing can be published by accident: removing that line from both package.json files is a release step.
 
 ## Known limits to keep in mind (from review)

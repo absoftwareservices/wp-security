@@ -283,7 +283,7 @@ describe('createWebhookLeadSink', () => {
 describe('toHqBody and the hq format', () => {
   it('maps a lead to HQ\'s inbound fields', () => {
     const b = toHqBody(payload);
-    expect(b.website).toBe('https://example.com/');
+    expect(b.website).toBe('');
     expect(b.page).toBe('/wordpress-check');
     expect(b.hp).toBe('');
     expect(b.company).toBe('');
@@ -313,7 +313,7 @@ describe('toHqBody and the hq format', () => {
     });
     expect(b.name.length).toBe(200);
     expect([...b.message].length).toBeLessThanOrEqual(5000);
-    expect([...b.website].length).toBe(500);
+    expect(b.website).toBe('');
     const emoji = toHqBody({ ...payload, name: '😀'.repeat(201), note: '😀'.repeat(6000) });
     expect([...emoji.name].length).toBe(200);
     expect(emoji.name).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
@@ -329,5 +329,60 @@ describe('toHqBody and the hq format', () => {
     expect((init!.headers as Record<string, string>)['x-inbound-token']).toBe('tok');
     await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'tok' }, http).forward(payload);
     expect(JSON.parse(init!.body as string)).toEqual(toWebhookBody(payload));
+  });
+});
+
+describe('POST /lead: only addresses HQ accepts', () => {
+  it.each(['a@example.c1', 'a@1.2.3.4', 'a@example.x', 'a@shop.xn--p1ai'])('rejects %s with the fixed 400 and stores nothing', async (email) => {
+    const h = harness();
+    const id = await doneScan(h);
+    const res = await post(h, valid(id, { email }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'bad_request' });
+    expect(rows(h)).toHaveLength(0);
+    expect(h.leadSink.sent).toHaveLength(0);
+  });
+
+  it.each(['ada+shop@example.org', 'ada@mail.shop.example.co.uk', "o'brien@example.io", 'first.last@sub.example.com'])('accepts %s', async (email) => {
+    const h = harness();
+    const id = await doneScan(h);
+    expect((await post(h, valid(id, { email }))).statusCode).toBe(201);
+    expect(rows(h)).toHaveLength(1);
+  });
+});
+
+describe('permanent failures', () => {
+  const failing = (status: number | 'network') => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = status;
+    return sink;
+  };
+  it.each([400, 401, 403, 404, 422])('a %i answer marks the lead failed, keeps the row, and it is no longer pending or retried', async (status) => {
+    const sink = failing(status);
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    expect((await post(h, valid(id))).statusCode).toBe(201);
+    expect(rows(h)).toHaveLength(1);
+    expect(rows(h)[0]).toMatchObject({ failed_status: status });
+    expect(rows(h)[0]!.failed_at).toEqual(expect.any(String));
+    expect(h.store.pendingLeads()).toHaveLength(0);
+    let calls = 0;
+    const counting = { forward: async () => (calls++, false), lastStatus: () => status } as never;
+    expect(await retryPendingLeads(h.store, counting)).toBe(0);
+    expect(calls).toBe(0);
+    expect(h.store.failedLeadsToAlert()).toEqual([{ id: rows(h)[0]!.id, status }]);
+  });
+
+  it.each([408, 429, 500, 502, 503, 'network'] as const)('a %s answer stays pending and retryable', async (status) => {
+    const sink = failing(status);
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    await post(h, valid(id));
+    expect(rows(h)[0]).toMatchObject({ status: 'pending', failed_at: null, failed_status: null });
+    expect(h.store.pendingLeads()).toHaveLength(1);
+    expect(h.store.failedLeadsToAlert()).toEqual([]);
+    sink.fail = false;
+    expect(await retryPendingLeads(h.store, sink)).toBe(1);
   });
 });

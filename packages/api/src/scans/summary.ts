@@ -19,6 +19,12 @@ export interface ScanSummary {
 
 const RANK: Record<Finding['severity'], number> = { critical: 0, warning: 1, info: 2 };
 
+/** The engine's reason made web-friendly: no trailing CLI hint about `--force`, first letter capitalised. Nothing else changes. */
+function webReason(reason: string): string {
+  const r = reason.replace(/\s*\([^()]*--force[^()]*\)\s*$/, '');
+  return r.charAt(0).toUpperCase() + r.slice(1);
+}
+
 /** The entry that best explains a missing score: access or WordPress first, then a scan budget or time entry, then the first one recorded. */
 function notScoredReason(report: Report): { reason: string; checkId: string } | undefined {
   const entries = report.couldntTell;
@@ -26,7 +32,7 @@ function notScoredReason(report: Report): { reason: string; checkId: string } | 
     entries.find((c) => c.checkId.startsWith('access.') || c.checkId === 'detect.wordpress') ??
     entries.find((c) => c.checkId.startsWith('scan.')) ??
     entries[0];
-  return e ? { reason: e.reason, checkId: e.checkId } : undefined;
+  return e ? { reason: webReason(e.reason), checkId: e.checkId } : undefined;
 }
 
 export function summarize(report: Report): ScanSummary {

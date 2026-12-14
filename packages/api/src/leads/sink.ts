@@ -79,7 +79,9 @@ export function toHqBody(lead: LeadPayload): HqLeadBody {
     email: lead.email,
     company: '',
     phone: '',
-    website: cut(lead.scan.url, 500),
+    // Never the scanned URL: a visitor must not attach themselves to a CRM company by scanning its domain.
+    // The URL is already a labelled line in `message`.
+    website: '',
     message: cut(lines.join('\n'), 5000),
     page: '/wordpress-check',
     hp: '',
@@ -139,6 +141,11 @@ export function createMemoryLeadSink(): MemoryLeadSink {
   return sink;
 }
 
+/** A 4xx answer other than 408 (timeout) and 429 (rate limit) will not change on a retry. */
+export function isPermanentStatus(status: LeadStatus | undefined): boolean {
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 const inFlight = new Set<string>();
 
 /**
@@ -169,6 +176,7 @@ export async function forwardStoredLead(store: Store, sink: LeadSink, row: LeadR
       ok = false;
     }
     if (ok) store.markLeadForwarded(row.id);
+    else if (isPermanentStatus(sink.lastStatus?.())) store.markLeadFailed(row.id, sink.lastStatus?.() as number);
     return ok;
   } finally {
     inFlight.delete(row.id);

@@ -568,6 +568,26 @@ describe('lead forwarding alert', () => {
     expect(texts(w)).toEqual(['lead forwarding is failing: 1 pending (last status network)']);
   });
 
+  it('a permanent failure raises one fixed alert per lead without lead data, is never counted as pending, and is not retried', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = 422;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt);
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual(['a lead was refused by the receiver and will not be retried (status 422)']);
+    const body = w.calls[0]!.body;
+    for (const secret of ['Secret Name', 'example.org', 'x@', 'example.com', 'lead-stale']) expect(body).not.toContain(secret);
+    set(at(3 * H));
+    sink.fail = false;
+    await rt.scheduler.runNow('lead-retry');
+    set(at(30 * H));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(1); // one alert per lead, no pending-lead alert
+    expect(sink.sent).toHaveLength(0); // never retried
+    expect(rt.store.pendingLeads()).toHaveLength(0);
+  });
+
   it('no alert while forwarding succeeds, even for an old lead', async () => {
     const { rt, w, sink, set } = await setup();
     addLead(rt);

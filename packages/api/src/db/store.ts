@@ -77,6 +77,11 @@ export interface Store {
 
   addLead(l: NewLead): void;
   markLeadForwarded(id: string): void;
+  /** The receiver refused this lead for good: keep the row, stop retrying it. */
+  markLeadFailed(id: string, status: number): void;
+  /** Permanently failed leads whose one alert has not been raised yet. */
+  failedLeadsToAlert(): { id: string; status: number }[];
+  markLeadFailureAlerted(id: string): void;
   pendingLeads(): LeadRow[];
 
   /** `key` is an already-hashed string, never a raw IP, email or domain. */
@@ -212,11 +217,16 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
                @findingTitle, @findingSeverity, @status, @createdAt)`,
     ),
     leadForwarded: db.prepare("UPDATE leads SET status = 'forwarded' WHERE id = ?"),
+    leadFailed: db.prepare("UPDATE leads SET failed_at = ?, failed_status = ? WHERE id = ? AND status = 'pending'"),
+    failedLeadsToAlert: db.prepare(
+      "SELECT id, failed_status AS status FROM leads WHERE failed_at IS NOT NULL AND failure_alerted = 0 ORDER BY failed_at, rowid",
+    ),
+    leadFailureAlerted: db.prepare('UPDATE leads SET failure_alerted = 1 WHERE id = ?'),
     pendingLeads: db.prepare(
       `SELECT id, scan_id AS scanId, finding_id AS findingId, name, email, email_hash AS emailHash, note,
               scan_url AS scanUrl, scan_score AS scanScore, finding_title AS findingTitle,
               finding_severity AS findingSeverity, status, created_at AS createdAt
-       FROM leads WHERE status = 'pending' ORDER BY created_at, rowid`,
+       FROM leads WHERE status = 'pending' AND failed_at IS NULL ORDER BY created_at, rowid`,
     ),
 
     addHit: db.prepare('INSERT INTO limits (key, ts) VALUES (?, ?)'),
@@ -307,6 +317,15 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
     },
     markLeadForwarded(id) {
       q.leadForwarded.run(id);
+    },
+    markLeadFailed(id, status) {
+      q.leadFailed.run(iso(), status, id);
+    },
+    failedLeadsToAlert() {
+      return q.failedLeadsToAlert.all() as { id: string; status: number }[];
+    },
+    markLeadFailureAlerted(id) {
+      q.leadFailureAlerted.run(id);
     },
     pendingLeads() {
       return (q.pendingLeads.all() as (Omit<LeadRow, 'note'> & { note: string | null })[]).map(({ note, ...rest }) =>

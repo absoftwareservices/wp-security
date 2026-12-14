@@ -250,11 +250,16 @@ export function createProductionJobs(d: JobDeps): Job[] {
       everyMs: 15 * MIN,
       async run() {
         const pending = store.pendingLeads().length;
-        if (pending === 0) return;
-        const forwarded = await retryPendingLeads(store, d.leadSink);
+        const forwarded = pending === 0 ? 0 : await retryPendingLeads(store, d.leadSink);
         const status = d.leadSink.lastStatus?.();
         if (forwarded < pending) {
           d.logger.warn('lead_forward_failed', { pending, failed: pending - forwarded, ...(status !== undefined ? { status } : {}) });
+        }
+        // A lead the receiver refused for good (including at submit time): one alert per lead, fixed
+        // text, no lead data. It is no longer pending, so the stuck-lead alert below never counts it.
+        for (const f of store.failedLeadsToAlert()) {
+          store.markLeadFailureAlerted(f.id);
+          await d.alert(`a lead was refused by the receiver and will not be retried (status ${f.status})`);
         }
         // A lead stuck for over an hour means forwarding is failing for good (wrong token, URL, receiver down).
         const left = store.pendingLeads();
