@@ -87,6 +87,7 @@ Read once at start. A missing or invalid value stops the start and the message n
 | `DENY_DOMAINS` | no | empty | no | Comma-separated domains (and their subdomains) that can never be scanned, for opt-outs. Entries are normalised like scan targets (lower case, `www.` and trailing dot removed, internationalised names as punycode: `bücher.de` matches `xn--bcher-kva.de`); an invalid entry stops the start |
 | `PUBLIC_VULN_INDEX` | no | `false` | no | Serve `/vuln-index.json`. Keep `false` until Wordfence has confirmed in writing |
 | `LEAD_WEBHOOK_URL` | production | none | no | Where leads are posted as JSON (`https`, or local `http` for a test receiver). Without it leads wait in the database |
+| `LEAD_WEBHOOK_FORMAT` | no | `generic` | no | Body sent to `LEAD_WEBHOOK_URL`: `generic` (`{ text, lead }`) or `hq` (HQ's inbound lead fields: name, email, company, phone, website, message, page, hp) |
 | `ALERT_WEBHOOK_URL` | no | none | no | Where operational alerts are posted: vulnerability sync failures, stale vulnerability data, a failed or missing backup, and lead forwarding that has been failing for over an hour (each at most once a day, with fixed text). Without it they are only logged |
 | `WORDFENCE_API_KEY` | no | none | yes | Wordfence Intelligence key for the daily feed download. Without it there is no vulnerability data and reports say so |
 | `PAGESPEED_API_KEY` | no | none | yes | Google PageSpeed Insights key. Without it the shared quota is used |

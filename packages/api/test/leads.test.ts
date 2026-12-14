@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { finding, makeReport } from './report-fixture.js';
 import { makeHarness } from './helpers.js';
-import { createMemoryLeadSink, createWebhookLeadSink, retryPendingLeads, toWebhookBody, type LeadPayload } from '../src/leads/sink.js';
+import { createMemoryLeadSink, createWebhookLeadSink, retryPendingLeads, toHqBody, toWebhookBody, type LeadPayload } from '../src/leads/sink.js';
 
 type H = ReturnType<typeof makeHarness>;
 
@@ -275,5 +275,57 @@ describe('createWebhookLeadSink', () => {
     expect(m.lastStatus?.()).toBe('network');
     m.failStatus = 401;
     expect(m.lastStatus?.()).toBe(401);
+  });
+});
+
+describe('toHqBody and the hq format', () => {
+  it('maps a lead to HQ\'s inbound fields', () => {
+    const b = toHqBody(payload);
+    expect(b.website).toBe('https://example.com/');
+    expect(b.page).toBe('/wordpress-check');
+    expect(b.hp).toBe('');
+    expect(b.company).toBe('');
+    expect(b.phone).toBe('');
+    expect(b.name).toBe(payload.name);
+    expect(b.email).toBe(payload.email);
+    const lines = b.message.split('\n');
+    expect(lines).toContain('Finding: Title <a>');
+    expect(lines).toContain('Severity: critical');
+    expect(lines).toContain('Score: 72');
+    expect(lines).toContain('Scanned URL: https://example.com/');
+    expect(lines).toContain('Note: hi');
+  });
+
+  it('uses n/a for a null score and omits an absent note', () => {
+    const b = toHqBody({ ...payload, note: undefined, scan: { ...payload.scan, score: null } });
+    expect(b.message.split('\n')).toContain('Score: n/a');
+    expect(b.message).not.toContain('Note:');
+  });
+
+  it('cuts over-long fields on code points and never throws', () => {
+    const b = toHqBody({
+      ...payload,
+      name: 'n'.repeat(300),
+      note: 'x'.repeat(10_000),
+      scan: { ...payload.scan, url: 'https://e.com/' + 'a'.repeat(900) },
+    });
+    expect(b.name.length).toBe(200);
+    expect([...b.message].length).toBeLessThanOrEqual(5000);
+    expect([...b.website].length).toBe(500);
+    const emoji = toHqBody({ ...payload, name: '😀'.repeat(201), note: '😀'.repeat(6000) });
+    expect([...emoji.name].length).toBe(200);
+    expect(emoji.name).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect([...emoji.message].length).toBe(5000);
+    expect(emoji.message).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
+
+  it('format hq posts toHqBody with the token header; the default stays generic', async () => {
+    let init: RequestInit | undefined;
+    const http = (async (_u: string, i: RequestInit) => ((init = i), new Response('ok', { status: 200 }))) as never;
+    expect(await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'tok', format: 'hq' }, http).forward(payload)).toBe(true);
+    expect(JSON.parse(init!.body as string)).toEqual(toHqBody(payload));
+    expect((init!.headers as Record<string, string>)['x-inbound-token']).toBe('tok');
+    await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'tok' }, http).forward(payload);
+    expect(JSON.parse(init!.body as string)).toEqual(toWebhookBody(payload));
   });
 });

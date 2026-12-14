@@ -21,6 +21,7 @@ export interface Config {
   retentionDays: number;
   mailFrom: string;
   leadWebhookUrl?: string;
+  leadWebhookFormat: 'generic' | 'hq';
   alertWebhookUrl?: string;
   scannerIps: string[];
   denyDomains: string[];
@@ -149,6 +150,7 @@ export function loadConfig(env: Env): Config {
     scannerIps: read('SCANNER_IPS', list(false), []),
     denyDomains: read('DENY_DOMAINS', denyList, []),
     publicVulnIndex: read('PUBLIC_VULN_INDEX', bool, false),
+    leadWebhookFormat: read('LEAD_WEBHOOK_FORMAT', z.enum(['generic', 'hq']), 'generic'),
     secrets: {
       hashSecret: read('HASH_SECRET', z.string().min(32)),
     },

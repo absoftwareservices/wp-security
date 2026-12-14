@@ -87,6 +87,13 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...valid, LEAD_WEBHOOK_TOKEN: 'tok-123' }).secrets.leadWebhookToken).toBe('tok-123');
   });
 
+  it('LEAD_WEBHOOK_FORMAT is generic or hq, default generic; anything else is rejected', () => {
+    expect(loadConfig(valid).leadWebhookFormat).toBe('generic');
+    expect(loadConfig({ ...valid, LEAD_WEBHOOK_FORMAT: 'hq' }).leadWebhookFormat).toBe('hq');
+    expect(loadConfig({ ...valid, LEAD_WEBHOOK_FORMAT: '' }).leadWebhookFormat).toBe('generic');
+    expect(() => loadConfig({ ...valid, LEAD_WEBHOOK_FORMAT: 'slack' })).toThrow(/LEAD_WEBHOOK_FORMAT/);
+  });
+
   it('DENY_DOMAINS entries get the target parser\'s host normalisation; an invalid entry names only the variable', () => {
     const c = loadConfig({ ...valid, DENY_DOMAINS: 'Bücher.de, www.Evil.COM., .dotted.org, xn--bcher-kva.de' });
     expect(c.denyDomains).toEqual(['xn--bcher-kva.de', 'evil.com', 'dotted.org', 'xn--bcher-kva.de']);
