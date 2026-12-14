@@ -141,9 +141,14 @@ export function createMemoryLeadSink(): MemoryLeadSink {
   return sink;
 }
 
-/** A 4xx answer other than 408 (timeout) and 429 (rate limit) will not change on a retry. */
+/**
+ * Only an HQ-side rejection of this specific lead or route is permanent. Everything else (401/403/407
+ * wrong token or proxy, 408, 429, other 4xx, 5xx, network errors) is fixable by the operator or transient,
+ * so the lead stays pending and keeps being retried.
+ */
+const PERMANENT_STATUSES: ReadonlySet<number> = new Set([400, 404, 410, 413, 422]);
 export function isPermanentStatus(status: LeadStatus | undefined): boolean {
-  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return typeof status === 'number' && PERMANENT_STATUSES.has(status);
 }
 
 const inFlight = new Set<string>();

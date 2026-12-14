@@ -281,9 +281,12 @@ leads and nothing else. Store it in Secret Manager like the others, and rotate i
 ever suspected. Without it, leave the variables empty and leads are stored in the service's own
 database only.
 
-Failure handling: an HTTP 5xx, 408, 429 or network error is retried every 15 minutes. Any other 4xx
-answer is permanent: the lead is kept in the database, marked failed, never retried, and one alert is
-raised for it (fixed text, no lead data). `POST /lead` also refuses any address HQ would reject.
+Failure handling: only HTTP 400, 404, 410, 413 and 422 (HQ rejected this specific lead or the route)
+are permanent: the lead is kept in the database, marked failed, never retried, and one alert is
+raised for it (fixed text, no lead data). Every other status is retried every 15 minutes: all other
+4xx (including 401, 403 and 407, a wrong or rotated token or a proxy problem), all 5xx and network
+errors. Fix the token or config and the stuck leads deliver; meanwhile the "lead forwarding is failing"
+alert fires once a lead is over an hour old. `POST /lead` also refuses any address HQ would reject.
 
 ## 8. Unchecked: Google Cloud acceptable use
 

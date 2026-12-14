@@ -358,7 +358,7 @@ describe('permanent failures', () => {
     sink.failStatus = status;
     return sink;
   };
-  it.each([400, 401, 403, 404, 422])('a %i answer marks the lead failed, keeps the row, and it is no longer pending or retried', async (status) => {
+  it.each([400, 404, 410, 413, 422])('a %i answer marks the lead failed, keeps the row, and it is no longer pending or retried', async (status) => {
     const sink = failing(status);
     const h = harness({ leadSink: sink });
     const id = await doneScan(h);
@@ -374,7 +374,7 @@ describe('permanent failures', () => {
     expect(h.store.failedLeadsToAlert()).toEqual([{ id: rows(h)[0]!.id, status }]);
   });
 
-  it.each([408, 429, 500, 502, 503, 'network'] as const)('a %s answer stays pending and retryable', async (status) => {
+  it.each([401, 402, 403, 405, 407, 408, 409, 429, 451, 500, 502, 503, 'network'] as const)('a %s answer stays pending and retryable', async (status) => {
     const sink = failing(status);
     const h = harness({ leadSink: sink });
     const id = await doneScan(h);

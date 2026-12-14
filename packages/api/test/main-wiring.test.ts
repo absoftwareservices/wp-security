@@ -568,14 +568,35 @@ describe('lead forwarding alert', () => {
     expect(texts(w)).toEqual(['lead forwarding is failing: 1 pending (last status network)']);
   });
 
-  it('a permanent failure raises one fixed alert per lead without lead data, is never counted as pending, and is not retried', async () => {
+  it.each([401, 403, 407])('a %i answer stays pending and still raises the "lead forwarding is failing" alert with the status, then delivers once fixed', async (status) => {
     const sink = createMemoryLeadSink();
     sink.fail = true;
-    sink.failStatus = 422;
+    sink.failStatus = status;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt);
+    set(at(30 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(0);
+    expect(rt.store.pendingLeads()).toHaveLength(1);
+    expect(rt.store.failedLeadsToAlert()).toEqual([]);
+    set(at(61 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual([`lead forwarding is failing: 1 pending (last status ${status})`]);
+    sink.fail = false; // operator fixed the token
+    set(at(90 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(sink.sent).toHaveLength(1);
+    expect(rt.store.pendingLeads()).toHaveLength(0);
+  });
+
+  it.each([400, 422])('a permanent %i failure raises one fixed alert per lead without lead data, is never counted as pending, and is not retried', async (status) => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = status;
     const { rt, w, set } = await setup(sink);
     addLead(rt);
     await rt.scheduler.runNow('lead-retry');
-    expect(texts(w)).toEqual(['a lead was refused by the receiver and will not be retried (status 422)']);
+    expect(texts(w)).toEqual([`a lead was refused by the receiver and will not be retried (status ${status})`]);
     const body = w.calls[0]!.body;
     for (const secret of ['Secret Name', 'example.org', 'x@', 'example.com', 'lead-stale']) expect(body).not.toContain(secret);
     set(at(3 * H));
