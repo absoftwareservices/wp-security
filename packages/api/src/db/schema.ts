@@ -74,4 +74,8 @@ export const MIGRATIONS: readonly string[] = [
     v TEXT NOT NULL
   );
   `,
+  // Version 2: when an email attempt was last claimed (see Store.claimEmailAttempt).
+  `
+  ALTER TABLE email_requests ADD COLUMN last_attempt_at TEXT;
+  `,
 ];

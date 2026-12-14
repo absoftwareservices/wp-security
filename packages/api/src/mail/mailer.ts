@@ -74,6 +74,8 @@ export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: 
 
 const DAY_MS = 86_400_000;
 export const MAX_EMAIL_ATTEMPTS = 3;
+/** Minimum time between two attempts for one request. */
+export const EMAIL_MIN_GAP_SEC = 1800;
 export const EMAIL_GIVE_UP_MS = DAY_MS;
 
 export interface MailDeps {
@@ -91,18 +93,24 @@ export interface MailDeps {
  * request pending, unless it was the 3rd failure or 24 hours have passed, in
  * which case the request is marked failed (which also blanks the address).
  */
-export async function attemptEmail(deps: MailDeps, row: EmailRow): Promise<'sent' | 'failed' | 'gave_up'> {
+export async function attemptEmail(deps: MailDeps, row: EmailRow): Promise<'sent' | 'failed' | 'gave_up' | 'skipped'> {
   const { store, config, mailer } = deps;
   const nowMs = (deps.now?.() ?? new Date()).getTime();
   const giveUp = () => {
     store.markEmailFailed(row.id);
     return 'gave_up' as const;
   };
-  if (nowMs - new Date(row.createdAt).getTime() >= EMAIL_GIVE_UP_MS) return giveUp();
+  if (nowMs - new Date(row.createdAt).getTime() >= EMAIL_GIVE_UP_MS || row.attempts >= MAX_EMAIL_ATTEMPTS) return giveUp();
   const scan = store.getScan(row.scanId);
   if (scan?.status !== 'done' || !scan.finishedAt) return giveUp();
   const expiresAt = new Date(new Date(scan.finishedAt).getTime() + config.retentionDays * DAY_MS);
   if (expiresAt.getTime() <= nowMs) return giveUp();
+
+  // Claim before sending: only one caller wins, so a scheduler tick (or an overlapping run)
+  // cannot send the same email while the route's send is in flight, and retries are spaced
+  // out. Delivery is at-least-once: a crash between a successful send and markEmailSent
+  // re-sends on a later tick, which is accepted.
+  if (!store.claimEmailAttempt(row.id, EMAIL_MIN_GAP_SEC)) return 'skipped';
 
   const token = randomToken();
   store.createReportLink({ tokenHash: hashToken(token), scanId: scan.id, expiresAt: expiresAt.toISOString() });
@@ -117,7 +125,7 @@ export async function attemptEmail(deps: MailDeps, row: EmailRow): Promise<'sent
     store.markEmailSent(row.id);
     return 'sent';
   }
-  const attempts = store.recordEmailAttempt(row.id);
+  const attempts = store.pendingEmails().find((r) => r.id === row.id)?.attempts ?? row.attempts + 1;
   if (attempts >= MAX_EMAIL_ATTEMPTS) return giveUp();
   return 'failed';
 }

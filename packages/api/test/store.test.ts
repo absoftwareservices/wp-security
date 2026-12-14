@@ -185,16 +185,27 @@ describe('email requests', () => {
     expect(raw.prepare('SELECT email, email_hash FROM email_requests').get()).toEqual({ email: '', email_hash: 'hash1' });
   });
 
-  it('recordEmailAttempt counts and markEmailFailed blanks the address too', () => {
+  it('claimEmailAttempt is atomic, honours the gap and only applies to pending rows', () => {
     const { s, raw } = withRaw();
     scan(s, 'a');
     s.addEmailRequest({ id: 'e1', scanId: 'a', email: 'x@example.com', emailHash: 'hash1' });
-    expect(s.recordEmailAttempt('e1')).toBe(1);
-    expect(s.recordEmailAttempt('e1')).toBe(2);
+    expect(s.claimEmailAttempt('e1', 1800)).toBe(true);
+    expect(s.claimEmailAttempt('e1', 1800)).toBe(false);
+    expect(s.pendingEmails()[0]?.attempts).toBe(1);
+    clock = new Date(clock.getTime() + 1799_000);
+    expect(s.claimEmailAttempt('e1', 1800)).toBe(false);
+    clock = new Date(clock.getTime() + 1_000);
+    expect(s.claimEmailAttempt('e1', 1800)).toBe(true);
     expect(s.pendingEmails()[0]?.attempts).toBe(2);
+    expect(s.claimEmailAttempt('nope', 0)).toBe(false);
     s.markEmailFailed('e1');
     expect(s.pendingEmails()).toEqual([]);
+    clock = new Date(clock.getTime() + DAY);
+    expect(s.claimEmailAttempt('e1', 1800)).toBe(false);
     expect(raw.prepare('SELECT email, email_hash FROM email_requests').get()).toEqual({ email: '', email_hash: 'hash1' });
+    s.addEmailRequest({ id: 'e2', scanId: 'a', email: 'y@example.com', emailHash: 'hash2' });
+    s.markEmailSent('e2');
+    expect(s.claimEmailAttempt('e2', 0)).toBe(false);
   });
 });
 

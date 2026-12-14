@@ -119,4 +119,61 @@ describe('retryPendingEmails', () => {
     expect(h.mailer.sent).toHaveLength(0);
     expect(raw(h)[0]).toMatchObject({ status: 'failed', email: '' });
   });
+
+  it('a retry run during the route\'s first send sends nothing extra', async () => {
+    const h = makeHarness();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const calls: string[] = [];
+    h.mailer.send = async (m) => {
+      calls.push(m.to);
+      await gate;
+      h.mailer.sent.push(m);
+      return 'sent';
+    };
+    const { id } = await seedDoneScan(h);
+    const inflight = h.app.inject({ method: 'POST', url: `/scan/${id}/email`, payload: { email: 'busy@example.org' } });
+    for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 1));
+    expect(calls).toHaveLength(1);
+    h.advance(60_000);
+    await retryPendingEmails(h.deps);
+    expect(calls).toHaveLength(1);
+    release();
+    expect((await inflight).statusCode).toBe(202);
+    expect(h.mailer.sent).toHaveLength(1);
+    expect(raw(h)[0]).toMatchObject({ status: 'sent', email: '' });
+  });
+
+  it('two overlapping retry runs send once', async () => {
+    const { h } = await pendingHarness();
+    h.mailer.failing = false;
+    h.advance(31 * 60_000);
+    await Promise.all([retryPendingEmails(h.deps), retryPendingEmails(h.deps)]);
+    expect(h.mailer.sent).toHaveLength(1);
+    expect(raw(h)[0]).toMatchObject({ status: 'sent', email: '' });
+  });
+
+  it('retries no closer than 30 minutes apart and fails after 3 attempts', async () => {
+    const { h } = await pendingHarness();
+    const failed = () => h.mailer.failing;
+    expect(failed()).toBe(true);
+    let tries = 0;
+    const orig = h.mailer.send.bind(h.mailer);
+    h.mailer.send = async (m) => { tries++; return orig(m); };
+    h.advance(10 * 60_000);
+    await retryPendingEmails(h.deps);
+    expect(tries).toBe(0);
+    expect(raw(h)[0]).toMatchObject({ status: 'pending', attempts: 1 });
+    h.advance(21 * 60_000);
+    await retryPendingEmails(h.deps);
+    expect(tries).toBe(1);
+    expect(raw(h)[0]).toMatchObject({ status: 'pending', attempts: 2 });
+    h.advance(10 * 60_000);
+    await retryPendingEmails(h.deps);
+    expect(tries).toBe(1);
+    h.advance(21 * 60_000);
+    await retryPendingEmails(h.deps);
+    expect(tries).toBe(2);
+    expect(raw(h)[0]).toMatchObject({ status: 'failed', attempts: 3, email: '' });
+  });
 });

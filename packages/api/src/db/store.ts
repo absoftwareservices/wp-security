@@ -66,7 +66,12 @@ export interface Store {
 
   addEmailRequest(r: { id: string; scanId: string; email: string; emailHash: string }): void;
   markEmailSent(id: string): void;
-  recordEmailAttempt(id: string): number;
+  /**
+   * Atomically claims one send attempt: counts it and stamps the time, only if the row is
+   * still pending and its last attempt is at least `minGapSec` ago (or there was none).
+   * Returns true only for the single caller that got the claim.
+   */
+  claimEmailAttempt(id: string, minGapSec: number): boolean;
   markEmailFailed(id: string): void;
   pendingEmails(): EmailRow[];
 
@@ -184,7 +189,10 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
     ),
     emailSent: db.prepare("UPDATE email_requests SET status = 'sent', email = '' WHERE id = ?"),
     emailFailed: db.prepare("UPDATE email_requests SET status = 'failed', email = '' WHERE id = ?"),
-    emailAttempt: db.prepare('UPDATE email_requests SET attempts = attempts + 1 WHERE id = ? RETURNING attempts'),
+    claimAttempt: db.prepare(
+      `UPDATE email_requests SET last_attempt_at = @now, attempts = attempts + 1
+       WHERE id = @id AND status = 'pending' AND (last_attempt_at IS NULL OR last_attempt_at <= @cutoff)`,
+    ),
     pendingEmails: db.prepare(
       `SELECT id, scan_id AS scanId, email, email_hash AS emailHash, attempts, created_at AS createdAt
        FROM email_requests WHERE status = 'pending' ORDER BY created_at, rowid`,
@@ -273,9 +281,9 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
     markEmailSent(id) {
       q.emailSent.run(id);
     },
-    recordEmailAttempt(id) {
-      const r = q.emailAttempt.get(id) as { attempts: number } | undefined;
-      return r?.attempts ?? 0;
+    claimEmailAttempt(id, minGapSec) {
+      const t = now().getTime();
+      return q.claimAttempt.run({ id, now: new Date(t).toISOString(), cutoff: new Date(t - minGapSec * 1000).toISOString() }).changes > 0;
     },
     markEmailFailed(id) {
       q.emailFailed.run(id);
