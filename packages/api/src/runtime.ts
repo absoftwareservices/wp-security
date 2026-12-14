@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_VERSION, type createFetcher, type runAudit } from '@absoftware/wp-audit-core';
 import type { FastifyInstance } from 'fastify';
@@ -70,6 +70,11 @@ export async function createRuntime(env: Env, overrides: Partial<RuntimeOverride
   const logger = overrides.logger ?? createLogger();
 
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(config.dataDir, 0o700); // mkdir's mode does not apply to an existing directory
+  } catch {
+    logger.warn('dir_chmod_failed', { dir: 'data' });
+  }
   const store = openStore(join(config.dataDir, 'wp-audit.db'), now);
   try {
     const vulnDir = join(config.dataDir, 'vuln');

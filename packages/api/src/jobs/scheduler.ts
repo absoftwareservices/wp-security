@@ -1,4 +1,4 @@
-import { mkdir, readdir, rename, unlink } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.js';
 import type { Store } from '../db/store.js';
@@ -82,6 +82,20 @@ export function createScheduler(
       await tick(job);
     },
   };
+}
+
+/**
+ * Creates the directory if needed and forces mode 0700 (mkdir's mode only applies to a new
+ * directory, not to an existing one such as a volume mounted 0755). A chmod failure logs a fixed
+ * warning naming only the kind of directory, never the path.
+ */
+export async function ensurePrivateDir(dir: string, kind: string, logger: Logger): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await chmod(dir, 0o700);
+  } catch {
+    logger.warn('dir_chmod_failed', { dir: kind });
+  }
 }
 
 const MIN = 60_000;
@@ -187,11 +201,12 @@ export function createProductionJobs(d: JobDeps): Job[] {
       everyMs: DAY,
       async run() {
         const dir = join(config.dataDir, 'backups');
-        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await ensurePrivateDir(dir, 'backups', d.logger);
         const final = join(dir, `${now().toISOString().slice(0, 10)}.sqlite`);
         const partial = `${final}.partial`;
         try {
           await store.backupTo(partial);
+          await chmod(partial, 0o600);
           await rename(partial, final);
         } catch (e) {
           await unlink(partial).catch(() => {});

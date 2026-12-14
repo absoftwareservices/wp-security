@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { buildIndex } from '@absoftware/wp-audit-core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -158,62 +160,203 @@ describe('createRuntime', () => {
   });
 });
 
-describe('production jobs', () => {
-  it('staleness-alert fires once per 24 h, is logged at error, posts { text } and never carries the key', async () => {
-    const calls: Array<{ url: string; body: string; init: RequestInit }> = [];
-    const alertHttp = (async (url: string, init: RequestInit) => {
-      calls.push({ url, body: String(init.body), init });
-      return new Response('ok');
-    }) as unknown as typeof fetch;
-    const e = env({ WORDFENCE_API_KEY: 'wf-key-SECRET', ALERT_WEBHOOK_URL: 'https://hooks.example.com/x' });
-    const ov = overrides({ alertHttp });
-    const { rt, set, lines } = await make(e, ov);
+const NOW = new Date('2026-12-13T10:00:00.000Z');
+const DAY_MS = 86_400_000;
+const sample = readFileSync(new URL('../../core/test/fixtures/wordfence-feed.sample.json', import.meta.url), 'utf8');
+const sampleFeed = async () => Readable.from([Buffer.from(sample)]);
+
+/** Writes a valid snapshot whose generatedAt is `ageMs` before NOW. */
+async function seedSnapshot(dataDir: string, ageMs: number): Promise<void> {
+  const index = await buildIndex(await sampleFeed(), new Date(NOW.getTime() - ageMs));
+  mkdirSync(join(dataDir, 'vuln'), { recursive: true });
+  writeFileSync(join(dataDir, 'vuln', 'vuln-index.json'), JSON.stringify(index));
+}
+
+function webhook() {
+  const calls: Array<{ url: string; body: string; init: RequestInit }> = [];
+  const http = (async (url: string, init: RequestInit) => {
+    calls.push({ url, body: String(init.body), init });
+    return new Response('ok');
+  }) as unknown as typeof fetch;
+  return { calls, http };
+}
+
+const alertLines = (lines: string[]) => lines.filter((l) => l.includes('"event":"alert"'));
+const KEY = 'wf-key-SECRET';
+const HOOK = 'https://hooks.example.com/x';
+
+describe('staleness-alert', () => {
+  async function setup(ageMs: number | undefined, extra: Record<string, string> = { WORDFENCE_API_KEY: KEY, ALERT_WEBHOOK_URL: HOOK }) {
+    const e = env(extra);
+    if (ageMs !== undefined) await seedSnapshot(e.DATA_DIR, ageMs);
+    const w = webhook();
+    const m = await make(e, overrides({ alertHttp: w.http }));
+    return { ...m, w };
+  }
+
+  it('a fresh (1 day) snapshot gives no alert', async () => {
+    const { rt, w, lines } = await setup(DAY_MS);
     await rt.scheduler.runNow('staleness-alert');
-    await rt.scheduler.runNow('staleness-alert');
-    expect(calls).toHaveLength(1);
-    expect(JSON.parse(calls[0]!.body)).toEqual({ text: expect.stringContaining('vulnerability data is stale') });
-    expect(calls[0]!.init.redirect).toBe('error');
-    expect(lines.some((l) => l.includes('"level":"error"') && l.includes('vulnerability data is stale'))).toBe(true);
-    expect(lines.join('') + calls[0]!.body).not.toContain('wf-key-SECRET');
-    set(new Date('2026-12-14T10:00:01.000Z'));
-    await rt.scheduler.runNow('staleness-alert');
-    expect(calls).toHaveLength(2);
+    expect(w.calls).toHaveLength(0);
+    expect(alertLines(lines)).toHaveLength(0);
   });
 
-  it('staleness-alert stays quiet without a Wordfence key', async () => {
-    const calls: unknown[] = [];
-    const { rt } = await make(env(), overrides({ alertHttp: (async () => (calls.push(1), new Response('ok'))) as unknown as typeof fetch }));
+  it('exactly 3 days gives no alert, 4 days gives one with the exact text, at error, posted as { text }', async () => {
+    const three = await setup(3 * DAY_MS);
+    await three.rt.scheduler.runNow('staleness-alert');
+    expect(three.w.calls).toHaveLength(0);
+
+    const { rt, w, lines, set } = await setup(4 * DAY_MS);
     await rt.scheduler.runNow('staleness-alert');
-    expect(calls).toHaveLength(0);
+    expect(w.calls).toHaveLength(1);
+    expect(w.calls[0]!.url).toBe(HOOK);
+    expect(JSON.parse(w.calls[0]!.body)).toEqual({ text: 'vulnerability data is stale: 4 days old' });
+    expect(w.calls[0]!.init.redirect).toBe('error');
+    const logged = alertLines(lines);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('"level":"error"');
+    expect(logged[0]).toContain('vulnerability data is stale: 4 days old');
+    expect(lines.join('') + w.calls[0]!.body).not.toContain(KEY);
+
+    // a second run within 24 h stays quiet; one after 24 h alerts again
+    set(new Date(NOW.getTime() + 23 * 3600_000));
+    await rt.scheduler.runNow('staleness-alert');
+    expect(w.calls).toHaveLength(1);
+    set(new Date(NOW.getTime() + 25 * 3600_000));
+    await rt.scheduler.runNow('staleness-alert');
+    expect(w.calls).toHaveLength(2);
+    expect(JSON.parse(w.calls[1]!.body).text).toBe('vulnerability data is stale: 5 days old');
   });
 
-  it('vuln-sync writes a snapshot through the injected feed failure path without leaking the key', async () => {
-    const feed = vi.fn(async () => {
-      throw new Error('boom wf-key-SECRET');
-    });
-    const { rt, lines } = await make(env({ WORDFENCE_API_KEY: 'wf-key-SECRET' }), overrides({ feed: feed as never }));
+  it('no snapshot with a key alerts; no key never alerts', async () => {
+    const withKey = await setup(undefined);
+    await withKey.rt.scheduler.runNow('staleness-alert');
+    expect(withKey.w.calls).toHaveLength(1);
+    expect(JSON.parse(withKey.w.calls[0]!.body).text).toContain('vulnerability data is stale');
+
+    const noKey = await setup(undefined, { ALERT_WEBHOOK_URL: HOOK });
+    await noKey.rt.scheduler.runNow('staleness-alert');
+    expect(noKey.w.calls).toHaveLength(0);
+    expect(alertLines(noKey.lines)).toHaveLength(0);
+  });
+});
+
+describe('vuln-sync job', () => {
+  it('success path writes the snapshot file and swaps the holder (healthz shows the date)', async () => {
+    const e = env({ WORDFENCE_API_KEY: KEY });
+    const feed = vi.fn(sampleFeed);
+    const { rt } = await make(e, overrides({ feed: feed as never }));
     await rt.scheduler.runNow('vuln-sync');
-    expect(feed).toHaveBeenCalledWith('wf-key-SECRET');
-    expect(lines.join('')).not.toContain('wf-key-SECRET');
+    expect(feed).toHaveBeenCalledWith(KEY);
+    expect(readFileSync(join(e.DATA_DIR, 'vuln', 'vuln-index.json'), 'utf8')).toContain('generatedAt');
+    const health = await rt.app.inject({ url: '/healthz' });
+    expect(health.json().vulnData.updatedAt).toBe(NOW.toISOString());
+  });
+
+  it('a failing feed does not leak the key and alerts with fixed text', async () => {
+    const feed = vi.fn(async () => {
+      throw new Error(`boom ${KEY}`);
+    });
+    const { rt, lines } = await make(env({ WORDFENCE_API_KEY: KEY }), overrides({ feed: feed as never }));
+    await rt.scheduler.runNow('vuln-sync');
+    expect(lines.join('')).not.toContain(KEY);
     expect(lines.join('')).toContain('Wordfence vulnerability sync failed');
   });
 
-  it('lead-retry warns with counts only when a forward fails', async () => {
-    const leadSink = createMemoryLeadSink();
-    leadSink.forward = async () => false;
-    const { rt, lines } = await make(env(), overrides({ leadSink }));
+  it.each([
+    ['key and no snapshot', undefined, true, true],
+    ['key and a 2 day old snapshot', 2 * DAY_MS, true, true],
+    ['key and a 2 hour old snapshot', 2 * 3600_000, true, false],
+    ['no key', undefined, false, false],
+  ])('runAtStart: %s', async (_n, ageMs, hasKey, runs) => {
+    const e = env(hasKey ? { WORDFENCE_API_KEY: KEY } : {});
+    if (ageMs !== undefined) await seedSnapshot(e.DATA_DIR, ageMs);
+    const feed = vi.fn(sampleFeed);
+    const { rt } = await make(e, overrides({ feed: feed as never }));
+    await rt.start();
+    await rt.scheduler.stop(); // waits for a started job
+    expect(feed).toHaveBeenCalledTimes(runs ? 1 : 0);
+  });
+
+  it('without a key the job makes no request even when run by hand', async () => {
+    const feed = vi.fn(sampleFeed);
+    const { rt } = await make(env(), overrides({ feed: feed as never }));
+    await rt.scheduler.runNow('vuln-sync');
+    expect(feed).not.toHaveBeenCalled();
+  });
+});
+
+describe('mail-retry job', () => {
+  function pending(rt: Runtime, tag: string) {
+    const id = tag.repeat(22);
+    rt.store.createScan({ id, url: 'https://example.com/', hostKey: 'example.com', ipHash: 'h', toolVersion: '1', status: 'queued' });
+    rt.store.finishScan(id, makeReport());
+    const addr = `${tag}@example.org`;
+    rt.store.addEmailRequest({ id: `req-${tag}`, scanId: id, email: addr, emailHash: emailHash(baseEnv.HASH_SECRET, addr) });
+    return { reqId: `req-${tag}`, addr };
+  }
+
+  it('retries a pending request and marks it sent; a gap-blocked one is not sent', async () => {
+    const mailer = createMemoryMailer();
+    const { rt } = await make(env(), overrides({ mailer }));
+    const ready = pending(rt, 'm');
+    const blocked = pending(rt, 'n');
+    expect(rt.store.claimEmailAttempt(blocked.reqId, 1800)).toBe(true); // a send just tried, still inside the gap
+    await rt.scheduler.runNow('mail-retry');
+    expect(mailer.sent.map((m) => m.to)).toEqual([ready.addr]);
+    expect(rt.store.pendingEmails().map((r) => r.id)).toEqual([blocked.reqId]);
+  });
+});
+
+describe('lead-retry job', () => {
+  function addLead(rt: Runtime) {
     const id = 'd'.repeat(22);
     rt.store.createScan({ id, url: 'https://example.com/', hostKey: 'example.com', ipHash: 'h', toolVersion: '1', status: 'queued' });
     rt.store.finishScan(id, makeReport());
     rt.store.addLead({
-      id: 'lead1', scanId: id, findingId: 'a', name: 'Secret Name', email: 'x@example.org', emailHash: emailHash('h'.repeat(40), 'x@example.org'),
+      id: 'lead1', scanId: id, findingId: 'a', name: 'Secret Name', email: 'x@example.org', emailHash: emailHash(baseEnv.HASH_SECRET, 'x@example.org'),
       scanUrl: 'https://example.com/', scanScore: 70, findingTitle: 'T', findingSeverity: 'info', status: 'pending',
     } as never);
+  }
+
+  it('success forwards the lead and logs no warning', async () => {
+    const leadSink = createMemoryLeadSink();
+    const { rt, lines } = await make(env(), overrides({ leadSink }));
+    addLead(rt);
     await rt.scheduler.runNow('lead-retry');
-    const line = lines.find((l) => l.includes('lead_forward_failed'))!;
-    expect(line).toContain('"pending":1');
-    expect(line).not.toContain('Secret Name');
-    expect(line).not.toContain('example.org');
+    expect(leadSink.sent).toHaveLength(1);
+    expect(rt.store.pendingLeads()).toHaveLength(0);
+    expect(lines.filter((l) => l.includes('"level":"warn"') && l.includes('lead_forward_failed'))).toHaveLength(0);
+  });
+
+  it('failure warns with counts only', async () => {
+    const leadSink = createMemoryLeadSink();
+    leadSink.forward = async () => false;
+    const { rt, lines } = await make(env(), overrides({ leadSink }));
+    addLead(rt);
+    await rt.scheduler.runNow('lead-retry');
+    const warn = lines.filter((l) => l.includes('lead_forward_failed'));
+    expect(warn).toHaveLength(1);
+    expect(warn[0]).toContain('"level":"warn"');
+    expect(warn[0]).toContain('"pending":1');
+    expect(warn[0]).toContain('"failed":1');
+    const all = lines.join('\n');
+    for (const secret of ['Secret Name', 'example.org', 'x@']) expect(all).not.toContain(secret);
+  });
+});
+
+describe('directory and file modes', () => {
+  it('forces the data directory and the backups directory to 0700 and new backups to 0600', async () => {
+    const e = env();
+    chmodSync(e.DATA_DIR, 0o755);
+    mkdirSync(join(e.DATA_DIR, 'backups'), { mode: 0o755 });
+    chmodSync(join(e.DATA_DIR, 'backups'), 0o755);
+    const { rt } = await make(e);
+    expect(statSync(e.DATA_DIR).mode & 0o777).toBe(0o700);
+    await rt.scheduler.runNow('backup');
+    expect(statSync(join(e.DATA_DIR, 'backups')).mode & 0o777).toBe(0o700);
+    const [file] = readdirSync(join(e.DATA_DIR, 'backups'));
+    expect(statSync(join(e.DATA_DIR, 'backups', file!)).mode & 0o777).toBe(0o600);
   });
 });
 
