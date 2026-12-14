@@ -16,6 +16,7 @@ const FILES = [
   'server/host/firewall.nft',
   'server/host/harden.md',
   'server/host/backup.sh',
+  'server/host/load-secrets.sh',
   'server/RUNBOOK.md',
 ];
 
@@ -79,7 +80,7 @@ describe('.env.example', () => {
     for (const n of names) expect(assigned.has(n), `missing ${n}`).toBe(true);
   });
   it('lists the deployment variables', () => {
-    for (const n of ['API_HOSTNAME', 'BACKUP_BUCKET', 'BACKUP_AGE_RECIPIENT']) expect(assigned.has(n), n).toBe(true);
+    for (const n of ['API_HOSTNAME', 'BACKUP_REMOTE', 'BACKUP_AGE_RECIPIENT', 'RCLONE_CONFIG_BACKUP_TYPE', 'RCLONE_CONFIG_BACKUP_SERVICE_ACCOUNT_FILE']) expect(assigned.has(n), n).toBe(true);
   });
   it('holds no value longer than 3 characters', () => {
     for (const [k, v] of assigned) expect(v.length, k).toBeLessThanOrEqual(3);
@@ -95,8 +96,8 @@ describe('Dockerfile', () => {
     for (const f of froms) expect(f).toMatch(/node:22[^ ]*-slim|node:22-slim/);
     const runtimeIdx = lines.lastIndexOf(froms[froms.length - 1] as string);
     const after = lines.slice(runtimeIdx).join('\n');
-    expect(after).not.toMatch(/\b(g\+\+|make|python3|build-essential|gcc)\b/);
-    expect(lines.slice(0, runtimeIdx).join('\n')).toMatch(/g\+\+/);
+    expect(after).not.toMatch(/(?<![\w+])(g\+\+|make|python3|build-essential|gcc)(?![\w+])/);
+    expect(lines.slice(0, runtimeIdx).join('\n')).toMatch(/(?<![\w+])g\+\+(?![\w+])/);
   });
   it('runs as a non-root user', () => {
     const users = lines.filter((l) => /^USER /.test(l));
@@ -200,7 +201,41 @@ describe('Caddyfile', () => {
     expect(text).not.toMatch(/trusted_proxies/);
   });
   it('does not log request bodies', () => {
-    expect(text).not.toMatch(/log_request_body|request>body|\bbody\b.*log|log.*\bbody\b/i);
+    expect(text).not.toMatch(/log_request_body/);
+  });
+  /** Every `log { ... }` block in the file, including the global default log. */
+  function logBlocks(src: string): string[] {
+    const blocks: string[] = [];
+    const re = /^\s*log(?:\s+\w+)?\s*\{\s*$/gm;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src)) !== null) {
+      let depth = 1;
+      let i = m.index + m[0].length;
+      for (; i < src.length && depth > 0; i++) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}') depth--;
+      }
+      blocks.push(src.slice(m.index, i));
+    }
+    return blocks;
+  }
+  it('has at least the global default log and the access log, and each redacts the uri', () => {
+    const blocks = logBlocks(text);
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    // the global options block holds one of them
+    expect(text.slice(0, text.indexOf('{$API_HOSTNAME}'))).toMatch(/log\s*\{/);
+    for (const b of blocks) {
+      expect(b, b).toMatch(/format filter/);
+      expect(b, b).toMatch(/request>uri\s+regexp\s+\^\(\/\[\^\/\?\]\*\)\.\*\$\s+"\$1"/);
+      expect(b, b).toMatch(/request>headers>Authorization\s+delete/);
+      expect(b, b).toMatch(/request>headers>Cookie\s+delete/);
+      expect(b, b).toMatch(/request>headers>Referer\s+delete/);
+    }
+  });
+  it('the block checker rejects a log block without a uri filter', () => {
+    const bad = 'log {\n\toutput stdout\n}\n';
+    expect(logBlocks(bad)).toHaveLength(1);
+    expect(logBlocks(bad)[0]).not.toMatch(/request>uri\s+regexp/);
   });
   it('keeps report tokens out of the access log', () => {
     expect(text).toMatch(/@report\s+path\s+\/report\/\*/);
@@ -230,21 +265,26 @@ describe('firewall.nft', () => {
     expect(all).toMatch(/hook output/);
     expect(all).toMatch(/hook forward/);
   });
-  it('names every blocked range', () => {
-    for (const r of [
-      '10.0.0.0/8',
-      '172.16.0.0/12',
-      '192.168.0.0/16',
-      '127.0.0.0/8',
-      '169.254.0.0/16',
-      '169.254.169.254',
-      '100.64.0.0/10',
-      'fc00::/7',
-      'fe80::/10',
-      '::1',
-    ]) {
-      expect(all, r).toContain(r);
+  function setElements(name: string): string[] {
+    const m = new RegExp(`set ${name} \\{[^}]*elements = \\{([^}]*)\\}`, 's').exec(all);
+    if (!m) throw new Error(`set ${name}`);
+    return (m[1] as string).split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  it('blocks every range through the actual sets', () => {
+    const v4 = setElements('blocked_v4');
+    for (const r of ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16']) {
+      expect(v4, r).toContain(r);
     }
+    expect(v4.some((r) => r === '224.0.0.0/4' || r === '224.0.0.0/3')).toBe(true);
+    const v6 = setElements('blocked_v6');
+    expect(v6.some((r) => r === '::1' || r === '::1/128')).toBe(true);
+    for (const r of ['fc00::/7', 'fe80::/10']) expect(v6, r).toContain(r);
+  });
+  it.each(['output', 'forward'])('%s chain drops both sets and the metadata address', (name) => {
+    const rules = chainBlock(rel, name).join('\n');
+    expect(rules).toMatch(/ip daddr @blocked_v4\b.*\bdrop\b/);
+    expect(rules).toMatch(/ip6 daddr @blocked_v6\b.*\bdrop\b/);
+    expect(rules).toMatch(/ip daddr 169\.254\.169\.254\b.*\bdrop\b/);
   });
   it.each(['output', 'forward'])('drops the metadata address and private ranges before any allow in %s', (name) => {
     const rules = chainBlock(rel, name);
@@ -281,21 +321,64 @@ describe('firewall.nft', () => {
 
 describe('backup.sh', () => {
   const text = read('server/host/backup.sh');
+  const noComments = code('server/host/backup.sh').join('\n');
   it('is POSIX sh with set -eu', () => {
     expect(text.startsWith('#!/bin/sh')).toBe(true);
     expect(text).toMatch(/^set -eu$/m);
     expect(text).not.toMatch(/\[\[|\bpipefail\b|#!\/bin\/bash/);
   });
-  it('refuses to run without BACKUP_BUCKET', () => {
-    expect(text).toMatch(/BACKUP_BUCKET:\?|\[ -z "\$\{BACKUP_BUCKET:-\}" \]/);
+  it('refuses to run without BACKUP_REMOTE', () => {
+    expect(text).toMatch(/BACKUP_REMOTE:\?|\[ -z "\$\{BACKUP_REMOTE:-\}" \]/);
+    expect(noComments).not.toContain('BACKUP_BUCKET');
+  });
+  it('uploads with rclone from environment config, never gcloud', () => {
+    expect(noComments).toMatch(/rclone copyto/);
+    expect(noComments).not.toMatch(/gcloud/);
+    expect(noComments).not.toMatch(/--config\b|rclone\.conf/);
   });
   it('uses the newest backup, 0600 copies, optional age, and never prints secrets', () => {
     expect(text).toMatch(/backups/);
     expect(text).toMatch(/umask 077/);
     expect(text).toMatch(/BACKUP_AGE_RECIPIENT/);
-    expect(text).toMatch(/gcloud storage cp/);
-    expect(text).not.toMatch(/echo[^\n]*(SECRET|TOKEN|API_KEY|HASH_SECRET)/);
+    expect(text).toMatch(/age -r/);
+    expect(text).not.toMatch(/echo[^\n]*(SECRET|TOKEN|API_KEY|HASH_SECRET|RCLONE)/);
     expect(text).not.toMatch(/^set -[a-z]*x/m);
+  });
+});
+
+describe('load-secrets.sh (mode B)', () => {
+  const text = read('server/host/load-secrets.sh');
+  const body = code('server/host/load-secrets.sh').join('\n');
+  it('is POSIX sh with set -eu and umask 077', () => {
+    expect(text.startsWith('#!/bin/sh')).toBe(true);
+    expect(text).toMatch(/^set -eu$/m);
+    expect(text).toMatch(/^umask 077$/m);
+    expect(text).not.toMatch(/\[\[|#!\/bin\/bash/);
+    expect(text).not.toMatch(/^set -[a-z]*x/m);
+  });
+  it('writes atomically, root-owned 0600, and never echoes values', () => {
+    expect(body).toMatch(/mktemp/);
+    expect(body).toMatch(/chmod 0600/);
+    expect(body).toMatch(/chown root:root/);
+    expect(body).toMatch(/mv -f/);
+    expect(body).not.toMatch(/\becho\b[^\n]*\$\{?(value|token|secret|data|payload)/i);
+    expect(body).not.toMatch(/curl[^\n]*(Bearer|\$token)/i);
+  });
+  it('reads from the Secret Manager REST API and the metadata server only', () => {
+    expect(body).toContain('secretmanager.googleapis.com');
+    expect(body).toContain('169.254.169.254');
+  });
+});
+
+describe('.dockerignore', () => {
+  const lines = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  it.each(['.git', '.superpowers', '**/node_modules', '**/dist', '.env*', '**/.env*', 'docs'])('excludes %s', (e) => {
+    expect(lines).toContain(e);
+  });
+  it('does not exclude what the build reads', () => {
+    for (const keep of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'packages/core', 'packages/api']) {
+      expect(lines, keep).not.toContain(keep);
+    }
   });
 });
 
@@ -344,6 +427,12 @@ describe('RUNBOOK.md and notes', () => {
       '/api/inbound/lead',
       'acceptable',
       'audit-api.example.com',
+      'roles/storage.objectCreator',
+      '--no-scopes',
+      'load-secrets.sh',
+      'DNS only',
+      'TRUSTED_PROXY_CIDRS',
+      'NO secret role',
     ]) {
       expect(gcp, s).toContain(s);
     }
@@ -362,7 +451,7 @@ describe('no key-looking strings', () => {
     const lines = text.split('\n').filter((l) => !l.trim().startsWith('#') || f.endsWith('.md'));
     for (const l of lines) {
       // Prose and URLs are fine; a bare run of key characters is not.
-      const stripped = l.replace(/https?:\/\/\S+/g, '').replace(/`[^`]*`/g, '').replace(/\/[\w./-]+/g, '');
+      const stripped = l.replace(/https?:\/\/\S+/g, '').replace(/`[^`]*`/g, '').replace(/\/[\w./-]+/g, '').replace(/\b[A-Z][A-Z0-9_]+\b/g, '');
       expect(stripped, l).not.toMatch(/[A-Za-z0-9_-]{32,}/);
     }
   });

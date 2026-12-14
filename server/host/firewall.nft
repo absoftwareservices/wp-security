@@ -114,8 +114,12 @@ table inet wp_audit_fw {
 		# DHCP to the metadata/DHCP server and the broadcast address. Port 67 only.
 		ip daddr { 169.254.169.254, 255.255.255.255 } udp sport 68 udp dport 67 accept
 
-		# OPTIONAL, mode B only (the VM fetches its own secrets): uncomment while deploying,
-		# then comment out again and reload. Root-only, tcp 80, metadata server only.
+		# OPTIONAL, mode B only (host/load-secrets.sh: the VM fetches its own secrets from Secret
+		# Manager). Mode B WEAKENS the metadata block: any root process on the host can then get
+		# the VM service account's token. Uncomment only while the script runs, then comment it out
+		# again and reload (`nft -f`, then restart Docker, see RUNBOOK.md). Narrow on purpose: root
+		# only (skuid 0), tcp 80, the metadata address only. Containers are not affected: their
+		# traffic takes the forward chain, where the metadata address stays dropped.
 		# ip daddr 169.254.169.254 meta skuid 0 tcp dport 80 accept
 
 		# Blocked destinations. These come BEFORE every allow rule below.

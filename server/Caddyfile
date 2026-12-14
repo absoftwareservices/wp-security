@@ -11,24 +11,39 @@
 			idle 60s
 		}
 	}
+
+	# Default logger: Caddy's own and reverse_proxy error logs, which include request.uri.
+	# Report links carry a secret token in the PATH (/report/<token>), so the logged uri is cut
+	# to its first path segment ("/report", "/scan", ...): no token, no scan id, no query string.
+	# The same filter is repeated on the access log below; a test fails if a log block lacks it.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			request>uri regexp ^(/[^/?]*).*$ "$1"
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>X-Inbound-Token delete
+			resp_headers>Set-Cookie delete
+		}
+	}
 }
 
 {$API_HOSTNAME} {
 	encode zstd gzip
 
-	# Report links carry a secret token in the PATH (/report/<token>). Access-log entries for
-	# those paths are skipped entirely, so a token never lands in a log file. This also covers
-	# the redirect and error cases for that path.
+	# Access log: report paths are skipped entirely (belt), and every other entry is logged with
+	# the uri cut to its first path segment, without credentials, cookies or Referer (braces).
+	# Request and response bodies are never logged (Caddy does not log bodies).
 	@report path /report/*
 	log_skip @report
 
-	# Every other request is logged without query string, credentials, cookies or Referer.
-	# Request and response bodies are never logged (Caddy does not log bodies).
 	log {
 		output stdout
 		format filter {
 			wrap json
-			request>uri regexp \?.*$ ""
+			request>uri regexp ^(/[^/?]*).*$ "$1"
 			request>headers>Authorization delete
 			request>headers>Cookie delete
 			request>headers>Referer delete

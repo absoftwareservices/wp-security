@@ -1,37 +1,45 @@
 #!/bin/sh
-# Copies the newest backup the service made to off-box storage.
+# Copies the newest backup the service made to off-box storage with rclone.
 #
 # The service writes <DATA_DIR>/backups/YYYY-MM-DD.sqlite itself and keeps 7. This script
 # only ships the newest one elsewhere, so a lost disk or server does not lose the data.
+# The host has no usable cloud identity (no access scopes, metadata server blocked), so rclone
+# is configured ENTIRELY from environment variables, with a key file kept root-only on disk.
 #
-# Environment
-#   BACKUP_BUCKET         required. Destination URL, e.g. gs://example-wp-audit-backups
+# Environment (put it in /etc/wp-audit/backup.env, root, mode 0600; see server/gcp.md)
+#   BACKUP_REMOTE         required. rclone destination, "<remote>:<bucket>/<path>", for the
+#                         remote named "backup" below: backup:your-bucket/wp-audit
+#   RCLONE_CONFIG_BACKUP_TYPE                   google cloud storage   (or: s3)
+#   RCLONE_CONFIG_BACKUP_SERVICE_ACCOUNT_FILE   /etc/wp-audit/backup-sa.json  (GCS key file, root 0600)
+#   RCLONE_CONFIG_BACKUP_BUCKET_POLICY_ONLY     true
+#   For an S3-compatible remote instead: RCLONE_CONFIG_BACKUP_TYPE=s3, ..._PROVIDER, ..._ACCESS_KEY_ID,
+#   ..._SECRET_ACCESS_KEY, ..._ENDPOINT (the last two are secrets: root-only file, never in the repo).
 #   DATA_DIR              default /var/lib/docker/volumes/wp-audit_wp-audit-data/_data
 #   BACKUP_AGE_RECIPIENT  optional. An `age` PUBLIC key (age1...). When set, the copy is
 #                         encrypted with it before upload; only the holder of the matching
 #                         private key (kept off this server) can read it.
-#   BACKUP_COPY_CMD       optional. Replaces the upload command. It is run as
-#                         `$BACKUP_COPY_CMD <local-file> <bucket-url>/`. Default: gcloud storage cp
+#
+# The destination identity is meant to be write-only (create objects, nothing else). So the
+# script does not list, read or check the bucket: --no-check-dest and the no-check-bucket
+# settings below stop rclone from trying.
 #
 # Encryption at rest: the bucket must use default encryption (Google-managed keys at least;
 # a customer-managed key if you want one) and should not be public. BACKUP_AGE_RECIPIENT adds
 # encryption that does not depend on the bucket's settings or on who can read it.
 #
 # Daily cron entry (root, after the service's own backup has run; see RUNBOOK.md):
-#   30 4 * * * . /etc/wp-audit/backup.env && /opt/wp-audit/server/host/backup.sh
-# where /etc/wp-audit/backup.env (root, mode 0600) exports BACKUP_BUCKET and optionally
-# BACKUP_AGE_RECIPIENT. Neither is a secret, but keep them out of the repo.
+#   30 4 * * * set -a; . /etc/wp-audit/backup.env; set +a; /opt/wp-audit/server/host/backup.sh
 #
 # This script never prints environment values and never enables shell tracing.
 set -eu
 umask 077
 
-: "${BACKUP_BUCKET:?BACKUP_BUCKET is not set: refusing to run}"
+: "${BACKUP_REMOTE:?BACKUP_REMOTE is not set: refusing to run}"
 DATA_DIR="${DATA_DIR:-/var/lib/docker/volumes/wp-audit_wp-audit-data/_data}"
-BACKUP_COPY_CMD="${BACKUP_COPY_CMD:-gcloud storage cp}"
 
 dir="$DATA_DIR/backups"
 [ -d "$dir" ] || { echo "backup: no backups directory" >&2; exit 1; }
+command -v rclone >/dev/null 2>&1 || { echo "backup: rclone is not installed" >&2; exit 1; }
 
 # Newest by name: the file names are dates, so the last in sort order is the newest.
 newest=""
@@ -56,7 +64,11 @@ if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
   upload="$work/$name.age"
 fi
 
-# Word splitting of BACKUP_COPY_CMD is intended: it is a command plus its fixed arguments.
-# shellcheck disable=SC2086
-$BACKUP_COPY_CMD "$upload" "${BACKUP_BUCKET%/}/" >/dev/null
+# Write-only identities cannot stat the bucket or the destination object.
+RCLONE_GCS_NO_CHECK_BUCKET=true
+RCLONE_S3_NO_CHECK_BUCKET=true
+RCLONE_NO_CHECK_DEST=true
+export RCLONE_GCS_NO_CHECK_BUCKET RCLONE_S3_NO_CHECK_BUCKET RCLONE_NO_CHECK_DEST
+
+rclone copyto "$upload" "${BACKUP_REMOTE%/}/$(basename "$upload")" >/dev/null
 echo "backup: uploaded $(basename "$upload")"

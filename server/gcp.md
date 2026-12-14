@@ -105,14 +105,15 @@ gcloud iam service-accounts create wp-audit-api-vm --project=$PROJECT \
 # The VM must be STOPPED to change its service account.
 gcloud compute instances stop $VM --project=$PROJECT --zone=$ZONE
 gcloud compute instances set-service-account $VM --project=$PROJECT --zone=$ZONE \
-  --service-account=wp-audit-api-vm@$PROJECT.iam.gserviceaccount.com --scopes=
+  --service-account=wp-audit-api-vm@$PROJECT.iam.gserviceaccount.com --no-scopes
 gcloud compute instances start $VM --project=$PROJECT --zone=$ZONE
 ```
 
-`--scopes=` with no value removes all access scopes. Rules for this account:
+`--no-scopes` removes all access scopes (the flag exists in `gcloud compute instances set-service-account --help`, checked against the local gcloud help text; the command itself has not been run). Rules for this account:
 
 - No project-level roles. Not Editor, not Viewer, nothing.
-- It may read this service's own secrets only, and only if you choose mode B below. Grant it
+- In the default deployment (mode A, step 6) it has NO secret role and no role at all. Only if you
+  choose the optional mode B does it get read access to this service's own secrets. Then grant it
   per secret, never on the project:
 
   ```sh
@@ -158,30 +159,109 @@ gcloud compute instances describe $VM --project=$PROJECT --zone=$ZONE \
 
 Secrets are never baked into the image, never in `compose.yaml`, never in the repository. They live
 in Secret Manager, and arrive as a root-owned file `/etc/wp-audit/api.env` (mode 0600) that compose
-reads with `env_file`. Two ways to write that file at deploy time; pick one.
+reads with `env_file`.
 
-**Mode A (default, matches the firewall file): push from your workstation.** The VM never talks to
-Secret Manager, so it needs no secret-reading role at all.
+**Mode A (the DEFAULT, matches the firewall file): the owner pushes the file over the IAP tunnel.**
+It runs on your workstation, with your own identity. The VM never talks to Secret Manager, so the
+VM service account has NO secret role (and no role at all). Rewrite the file this way at first
+deploy and at every rotation:
 
 ```sh
 {
-  printf 'HASH_SECRET=%s\n'        "$(gcloud secrets versions access latest --secret=wp-audit-hash-secret --project=$PROJECT)"
-  printf 'WORDFENCE_API_KEY=%s\n'  "$(gcloud secrets versions access latest --secret=wp-audit-wordfence-key --project=$PROJECT)"
-  printf 'PAGESPEED_API_KEY=%s\n'  "$(gcloud secrets versions access latest --secret=wp-audit-pagespeed-key --project=$PROJECT)"
-  printf 'TURNSTILE_SECRET=%s\n'   "$(gcloud secrets versions access latest --secret=wp-audit-turnstile-secret --project=$PROJECT)"
-  printf 'RESEND_API_KEY=%s\n'     "$(gcloud secrets versions access latest --secret=wp-audit-resend-key --project=$PROJECT)"
+  printf 'HASH_SECRET=%s\n'          "$(gcloud secrets versions access latest --secret=wp-audit-hash-secret --project=$PROJECT)"
+  printf 'WORDFENCE_API_KEY=%s\n'    "$(gcloud secrets versions access latest --secret=wp-audit-wordfence-key --project=$PROJECT)"
+  printf 'PAGESPEED_API_KEY=%s\n'    "$(gcloud secrets versions access latest --secret=wp-audit-pagespeed-key --project=$PROJECT)"
+  printf 'TURNSTILE_SECRET=%s\n'     "$(gcloud secrets versions access latest --secret=wp-audit-turnstile-secret --project=$PROJECT)"
+  printf 'RESEND_API_KEY=%s\n'       "$(gcloud secrets versions access latest --secret=wp-audit-resend-key --project=$PROJECT)"
+  printf 'LEAD_WEBHOOK_TOKEN=%s\n'   "$(gcloud secrets versions access latest --secret=wp-audit-lead-webhook-token --project=$PROJECT)"
   cat ./api.nonsecret.env   # your copy of the non-secret variables from .env.example, kept outside the repo
 } | gcloud compute ssh $VM --project=$PROJECT --zone=$ZONE --tunnel-through-iap -- \
     'sudo sh -c "umask 077; cat > /etc/wp-audit/api.env"'
 ```
 
-**Mode B: the VM pulls.** Uncomment the root-only metadata rule in `host/firewall.nft` during the
-deploy, give the service account `secretAccessor` on each secret (step 3), run the same
-`gcloud secrets versions access` lines on the VM as root, then re-comment the rule and reload.
-Secrets must still end up only in the 0600 file, never in a command history or the image.
+Leave `LEAD_WEBHOOK_TOKEN` out if you do not use lead delivery (section 7). These six are every secret the
+service holds; the runbook's rotation steps cover exactly these variables.
+
+**Mode B (optional; weakens the metadata block): the VM pulls.** `host/load-secrets.sh` reads a fixed list of
+secrets from the Secret Manager REST API with an access token and writes `api.env` atomically
+(temporary file, root-owned, mode 0600, then `mv`). It never prints a value. It needs the metadata
+server to get that token, which `host/firewall.nft` drops, so it needs a documented narrow
+exception: the commented-out root-only rule for `169.254.169.254` tcp 80 in that file, enabled
+only while the script runs. It also needs the service account to hold
+`roles/secretmanager.secretAccessor` on each secret (step 3) and an access scope that allows the
+call (`--no-scopes` blocks it; use `--scopes=https://www.googleapis.com/auth/cloud-platform` while
+doing this, and weigh that against step 4). Choose mode B only if workstation pushes are not workable. The default
+design assumes mode A.
 
 Either way, the Wordfence key, bot-check secret and mail key exist only in Secret Manager and in that
 file; none of them is in the image, in compose files or in logs.
+
+## 6b. Backups: a separate write-only identity
+
+`host/backup.sh` uses `rclone` to copy the newest backup to a bucket. The host has no usable Google identity
+(no scopes, metadata blocked), so the upload uses a key file for a SEPARATE service account:
+
+```sh
+gcloud iam service-accounts create wp-audit-backup-writer --project=$PROJECT --display-name="wp-audit backup (write only)"
+gcloud storage buckets create gs://<your-backup-bucket> --project=$PROJECT --location=us-central1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets add-iam-policy-binding gs://<your-backup-bucket> \
+  --member=serviceAccount:wp-audit-backup-writer@$PROJECT.iam.gserviceaccount.com \
+  --role=roles/storage.objectCreator
+gcloud iam service-accounts keys create backup-sa.json \
+  --iam-account=wp-audit-backup-writer@$PROJECT.iam.gserviceaccount.com
+```
+
+- That account holds ONLY `roles/storage.objectCreator` on this one bucket: it can create objects, not read, list
+  or delete them. Nothing else, no project role.
+- Its key file is a credential that sits on the host. Copy it to `/etc/wp-audit/backup-sa.json` (root, mode 0600),
+  delete your local copy, and note it as an accepted owner exception to "the server holds no other credentials":
+  the worst it can do is add objects to the backup bucket. Rotate it by creating a new key and deleting the old one.
+- The bucket needs object versioning or a retention policy, so an overwritten or replaced object can be recovered, and a lifecycle
+  rule that deletes old versions after a fixed period (for example 35 days). That period bounds how long deleted
+  data can survive in a backup (`RUNBOOK.md`, "Delete on request").
+- Restores are done from the OWNER'S WORKSTATION with a different identity that can read the bucket
+  (`roles/storage.objectViewer`, held by a person, never by the VM).
+- `/etc/wp-audit/backup.env` (root, mode 0600):
+
+  ```
+  BACKUP_REMOTE=backup:<your-backup-bucket>/wp-audit
+  RCLONE_CONFIG_BACKUP_TYPE=google cloud storage
+  RCLONE_CONFIG_BACKUP_SERVICE_ACCOUNT_FILE=/etc/wp-audit/backup-sa.json
+  RCLONE_CONFIG_BACKUP_BUCKET_POLICY_ONLY=true
+  # optional, encrypts before upload: BACKUP_AGE_RECIPIENT=age1...
+  ```
+
+  An S3-compatible provider works the same way with `RCLONE_CONFIG_BACKUP_TYPE=s3` and the provider's variables
+  (see `host/backup.sh`); the same write-only principle applies.
+- Install rclone on the host as a pinned release binary with the checksum verified (the Debian package lags). On your
+  chosen version (look up the current release at rclone.org, write it down, do not use "latest"):
+
+  ```sh
+  V=<vX.Y.Z>
+  cd "$(mktemp -d)"
+  curl -fsSLO https://downloads.rclone.org/$V/rclone-$V-linux-amd64.zip
+  curl -fsSLO https://downloads.rclone.org/$V/SHA256SUMS
+  grep " rclone-$V-linux-amd64.zip\$" SHA256SUMS | sha256sum -c -      # must print: OK
+  unzip rclone-$V-linux-amd64.zip
+  sudo install -m 0755 rclone-$V-linux-amd64/rclone /usr/local/bin/rclone
+  rclone version
+  ```
+
+  `SHA256SUMS` is itself signed by the rclone release key; verify that signature on your workstation (`gpg --verify`)
+  if you want the checksum to be more than a download-integrity check. Egress to `downloads.rclone.org` and the storage
+  endpoint is over 443, which the firewall allows. The rclone settings `--no-check-dest` and no-check-bucket in
+  `backup.sh` are set for the write-only role; they have not been tried against a real bucket.
+
+## 6c. DNS at Cloudflare
+
+If the zone is on Cloudflare: create the `A` record for the API hostname pointing at the reserved static address (step 1) and set
+it to **DNS only** (grey cloud) for the first deploy. Caddy's automatic certificate (ACME HTTP and TLS challenges) works with
+DNS only. If you later switch to **proxied** (orange cloud): every client IP the server sees becomes a Cloudflare address, which
+breaks the per-IP limits (all visitors look like a few IPs) unless you also (1) add Cloudflare's published IP ranges to
+`TRUSTED_PROXY_CIDRS` and to Caddy's `trusted_proxies` with the real-client-IP header (`CF-Connecting-IP`), which this repository does not
+do, and (2) allow only Cloudflare's ranges on 80/443 in the VPC firewall. Do not switch without making those changes and re-running the
+live-host checks. Use the `cf` CLI for record changes (the owner's own account).
 
 ## 7. Lead delivery to the HQ endpoint
 
