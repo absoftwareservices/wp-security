@@ -15,7 +15,7 @@ describe('buildApp', () => {
     const { app } = make();
     const res = await app.inject({ method: 'GET', url: '/healthz' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, version: '9.9.9' });
+    expect(res.json()).toEqual({ ok: true, version: '9.9.9', vulnData: { configured: false, stale: false } });
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['referrer-policy']).toBe('no-referrer');
   });

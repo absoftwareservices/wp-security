@@ -12,6 +12,7 @@ import { createScanService, type ScanRunnerFactory, type ScanService } from '../
 import { createFakeBotCheck, type BotCheck } from '../src/security/botcheck.js';
 import { createLimits, type Limits } from '../src/security/limits.js';
 import { noopEventSink, type EventSink } from '../src/events.js';
+import { createSnapshotHolder, type SnapshotHolder } from '../src/vuln/sync.js';
 import { makeReport } from './report-fixture.js';
 
 export const baseEnv = {
@@ -31,6 +32,7 @@ export interface TestHarness {
   rawDb: Database.Database;
   limits: Limits;
   scanService: ScanService;
+  vulnHolder: SnapshotHolder;
   queue: ReturnType<typeof createScanQueue>;
   lines: string[];
   advance(ms: number): void;
@@ -61,8 +63,9 @@ export function makeHarness(
     run: async (job) => service.runJob(job),
   });
   const service = createScanService({ store, limits, botCheck, queue, makeRunner, cfg: config, events, now });
+  const vulnHolder = createSnapshotHolder(mkdtempSync(join(tmpdir(), 'wpa-vuln-h-')));
   const lines: string[] = [];
   const logger = createLogger({ sink: (l) => lines.push(l) });
-  const deps: AppDeps = { config, logger, version: '9.9.9', store, limits, botCheck, scanService: service, events };
-  return { deps, app: buildApp(deps), config, store, rawDb, limits, scanService: service, queue, lines, advance: (ms) => (clock = new Date(clock.getTime() + ms)) };
+  const deps: AppDeps = { config, logger, version: '9.9.9', store, limits, botCheck, scanService: service, events, vulnHolder, now };
+  return { deps, app: buildApp(deps), config, store, rawDb, limits, scanService: service, vulnHolder, queue, lines, advance: (ms) => (clock = new Date(clock.getTime() + ms)) };
 }

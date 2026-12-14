@@ -5,6 +5,8 @@ import type { Logger } from './logger.js';
 import type { Store } from './db/store.js';
 import type { EventSink } from './events.js';
 import { healthRoutes } from './routes/health.js';
+import { vulnIndexRoutes } from './routes/vuln-index.js';
+import type { SnapshotHolder } from './vuln/sync.js';
 import { scanRoutes } from './routes/scan.js';
 import type { ScanService } from './scans/service.js';
 import type { BotCheck } from './security/botcheck.js';
@@ -19,6 +21,9 @@ export interface AppDeps {
   botCheck: BotCheck;
   scanService: ScanService;
   events: EventSink;
+  vulnHolder: SnapshotHolder;
+  /** Tests only: the clock the health check uses. */
+  now?: () => Date;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -61,7 +66,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     void reply.code(500).send({ error: 'internal' });
   });
 
-  healthRoutes(app, deps.version);
+  healthRoutes(app, {
+    version: deps.version,
+    holder: deps.vulnHolder,
+    keyConfigured: config.secrets.wordfenceApiKey !== undefined,
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+  vulnIndexRoutes(app, { enabled: config.publicVulnIndex, holder: deps.vulnHolder });
   scanRoutes(app, deps.scanService);
   return app;
 }
