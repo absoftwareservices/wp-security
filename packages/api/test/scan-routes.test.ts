@@ -122,6 +122,43 @@ describe('POST /scan and GET /scan/:id', () => {
     await settle(h);
   });
 
+  it('two overlapping creates for one URL give one scan, one id and one runner call', async () => {
+    let release!: (v: boolean) => void;
+    const slow = new Promise<boolean>((r) => (release = r));
+    const run = vi.fn(async () => makeReport());
+    const h = makeHarness({ botCheck: { verify: () => slow }, makeRunner: () => ({ run }) });
+    const body = { url: 'example.com', consent: true, botToken: 't' };
+    const a = post(h, body);
+    const b = post(h, body);
+    await tick();
+    release(true);
+    const [ra, rb] = await Promise.all([a, b]);
+    await settle(h);
+    expect(rawScanCount(h)).toBe(1);
+    expect(ra.json().id).toBe(rb.json().id);
+    expect([ra.statusCode, rb.statusCode].sort()).toEqual([200, 202]);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing progress write does not fail the scan', async () => {
+    const h = makeHarness({
+      makeRunner: () => ({
+        run: async (_u, onProgress) => {
+          onProgress({ type: 'stage', stage: 'checking' });
+          onProgress({ type: 'check-done', checkId: 'x', findings: 0 });
+          return makeReport();
+        },
+      }),
+    });
+    h.store.setScanProgress = () => {
+      throw new Error('db locked');
+    };
+    const { id } = (await post(h, { url: 'example.com', consent: true, botToken: 't' })).json() as { id: string };
+    await settle(h);
+    expect(((await h.app.inject({ method: 'GET', url: `/scan/${id}` })).json()).status).toBe('done');
+    expect(h.lines.join('\n')).not.toContain('db locked');
+  });
+
   it('a cached hit does not cost the rate limit', async () => {
     const h = makeHarness();
     await post(h, { url: 'example.com', consent: true, botToken: 't' });

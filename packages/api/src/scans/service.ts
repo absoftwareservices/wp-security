@@ -9,6 +9,7 @@ import {
   type VulnIndex,
 } from '@absoftware/wp-audit-core';
 import type { Config } from '../config.js';
+import type { Logger } from '../logger.js';
 import type { Store } from '../db/store.js';
 import { noopEventSink, type EventSink } from '../events.js';
 import type { BotCheck } from '../security/botcheck.js';
@@ -88,6 +89,7 @@ export function createScanService(deps: {
   makeRunner: ScanRunnerFactory;
   cfg: Config;
   events?: EventSink;
+  logger?: Logger;
   now?: () => Date;
 }): ScanService {
   const { store, limits, botCheck, queue, makeRunner, cfg } = deps;
@@ -109,16 +111,25 @@ export function createScanService(deps: {
       const target = limits.parseTarget(url);
       if (!target.ok) return { ok: false, code: 'bad_request' };
 
-      // A done scan with an unreadable report has no `report` and is not a cache hit.
-      if (cfg.cacheMinutes > 0) {
+      const cached = (): string | undefined => {
+        if (cfg.cacheMinutes <= 0) return undefined;
         const since = new Date(now().getTime() - cfg.cacheMinutes * 60_000).toISOString();
         const hit = store.findCachedScan(target.url, since);
-        if (hit && (hit.status !== 'done' || hit.report !== undefined)) return { ok: true, id: hit.id, cached: true };
-      }
+        // A done scan with an unreadable report has no `report` and is not a cache hit.
+        return hit && (hit.status !== 'done' || hit.report !== undefined) ? hit.id : undefined;
+      };
+      const first = cached();
+      if (first !== undefined) return { ok: true, id: first, cached: true };
 
       const human = await botCheck.verify(typeof botToken === 'string' ? botToken : undefined, ip);
       if (!human) return { ok: false, code: 'bot_check_failed' };
 
+      // The bot check awaited a network call: a concurrent request for this URL may have stored a
+      // scan meanwhile. Re-check synchronously, with no await before createScan below.
+      const raced = cached();
+      if (raced !== undefined) return { ok: true, id: raced, cached: true };
+
+      // Deliberate: the bot check and the limit hit are spent even when the answer is 'busy'.
       const limit = limits.checkScanRequest({ ip, hostKey: target.hostKey });
       if (!limit.ok) return { ok: false, code: 'rate_limited', retryAfterSec: limit.retryAfterSec };
 
@@ -181,7 +192,12 @@ export function createScanService(deps: {
         report = await makeRunner().run(job.url, (e) => {
           if (e.type === 'stage') stage = e.stage;
           else checksDone++;
-          store.setScanProgress(job.id, { stage, checksDone });
+          try {
+            store.setScanProgress(job.id, { stage, checksDone });
+          } catch {
+            // A progress write must never fail a good scan; fixed text only.
+            deps.logger?.warn('scan_progress_write_failed');
+          }
         });
         store.finishScan(job.id, report);
       } catch {
