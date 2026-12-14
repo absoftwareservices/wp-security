@@ -32,6 +32,8 @@ describe('POST /event', () => {
     const res = await h.app.inject({ method: 'POST', url: '/event', payload: { name: 'fix_clicked' }, remoteAddress: '203.0.113.5' });
     expect(res.statusCode).toBe(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    expect(res.json().retryAfterSeconds).toBe(Number(res.headers['retry-after']));
+    expect(res.json().error).toBe('rate_limited');
   });
 });
 

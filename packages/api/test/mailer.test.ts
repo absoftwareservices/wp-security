@@ -62,6 +62,28 @@ describe('buildReportEmail', () => {
   });
 });
 
+describe('buildReportEmail with reportPageUrl', () => {
+  const base = { baseUrl: 'https://audit.example.com', token: 'TOK', mailFrom: 'reports@example.com', retentionDays: 30 };
+  it('links to the website report page with the token in the fragment', () => {
+    const m = buildReportEmail({ ...base, reportPageUrl: 'https://absoftwareservices.com/wordpress-check/report' });
+    expect(m.text).toContain('https://absoftwareservices.com/wordpress-check/report#TOK');
+    expect(m.text).not.toContain('/report/TOK');
+    expect(m.text).not.toContain('audit.example.com');
+  });
+  it('keeps the API link when it is not set', () => {
+    expect(buildReportEmail(base).text).toContain('https://audit.example.com/report/TOK');
+  });
+  it('is used by the mail sent after a scan', async () => {
+    const h = makeHarness({ env: { REPORT_PAGE_URL: 'https://site.example.com/wordpress-check/report' } });
+    const res = await h.app.inject({ method: 'POST', url: '/scan', payload: { url: 'example.com', consent: true, botToken: 't' } });
+    await h.queue.onIdle();
+    await new Promise((r) => setTimeout(r, 0));
+    await h.app.inject({ method: 'POST', url: `/scan/${res.json().id}/email`, payload: { email: 'a@example.org' } });
+    expect(h.mailer.sent[0]!.text).toMatch(/https:\/\/site\.example\.com\/wordpress-check\/report#\S+/);
+    expect(h.mailer.sent[0]!.text).not.toMatch(/\/report\/[A-Za-z0-9_-]{8,}/);
+  });
+});
+
 describe('retention in the email text', () => {
   it('states the configured number of days, not a fixed 30', async () => {
     expect(buildReportEmail({ baseUrl: 'https://a.example.com', token: 'T', mailFrom: 'r@example.com', retentionDays: 14 }).text).toContain('stays available for 14 days after the scan');

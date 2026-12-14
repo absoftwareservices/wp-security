@@ -11,6 +11,7 @@ export interface Config {
   port: number;
   host: string;
   publicBaseUrl: string;
+  reportPageUrl?: string;
   websiteOrigin: string;
   dataDir: string;
   trustedProxyCidrs: string[];
@@ -20,6 +21,7 @@ export interface Config {
   retentionDays: number;
   mailFrom: string;
   leadWebhookUrl?: string;
+  leadWebhookFormat: 'generic' | 'hq';
   alertWebhookUrl?: string;
   scannerIps: string[];
   denyDomains: string[];
@@ -40,8 +42,12 @@ const httpUrl = z.url({ protocol: /^https?$/ });
 
 // A lead carries a person's details: plain http is allowed only for a local test receiver.
 const httpsOrLocalUrl = httpUrl.refine((v) => {
-  const u = new URL(v);
-  return u.protocol === 'https:' || LOCAL_HOSTS.has(u.hostname);
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' || LOCAL_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
 });
 
 const origin = z
@@ -144,6 +150,7 @@ export function loadConfig(env: Env): Config {
     scannerIps: read('SCANNER_IPS', list(false), []),
     denyDomains: read('DENY_DOMAINS', denyList, []),
     publicVulnIndex: read('PUBLIC_VULN_INDEX', bool, false),
+    leadWebhookFormat: read('LEAD_WEBHOOK_FORMAT', z.enum(['generic', 'hq']), 'generic'),
     secrets: {
       hashSecret: read('HASH_SECRET', z.string().min(32)),
     },
@@ -151,6 +158,8 @@ export function loadConfig(env: Env): Config {
 
   const leadWebhookUrl = optional('LEAD_WEBHOOK_URL', httpsOrLocalUrl);
   if (leadWebhookUrl !== undefined) config.leadWebhookUrl = leadWebhookUrl;
+  const reportPageUrl = optional('REPORT_PAGE_URL', httpsOrLocalUrl);
+  if (reportPageUrl !== undefined) config.reportPageUrl = reportPageUrl.replace(/\/+$/, '');
   const alertWebhookUrl = optional('ALERT_WEBHOOK_URL', httpUrl);
   if (alertWebhookUrl !== undefined) config.alertWebhookUrl = alertWebhookUrl;
 

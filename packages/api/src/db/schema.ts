@@ -78,4 +78,11 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE email_requests ADD COLUMN last_attempt_at TEXT;
   `,
+  // Version 3: a lead the receiver refused for good (HTTP 400, 404, 410, 413 or 422 only). The row is kept,
+  // stays status 'pending' (the CHECK cannot change in place) but is skipped everywhere by failed_at.
+  `
+  ALTER TABLE leads ADD COLUMN failed_at TEXT;
+  ALTER TABLE leads ADD COLUMN failed_status INTEGER;
+  ALTER TABLE leads ADD COLUMN failure_alerted INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { finding, makeReport } from './report-fixture.js';
 import { makeHarness } from './helpers.js';
-import { createMemoryLeadSink, createWebhookLeadSink, retryPendingLeads, toWebhookBody, type LeadPayload } from '../src/leads/sink.js';
+import { createMemoryLeadSink, createWebhookLeadSink, retryPendingLeads, toHqBody, toWebhookBody, type LeadPayload } from '../src/leads/sink.js';
 
 type H = ReturnType<typeof makeHarness>;
 
@@ -168,6 +168,8 @@ describe('POST /lead', () => {
     const res = await post(h, valid(id));
     expect(res.statusCode).toBe(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    expect(res.json().retryAfterSeconds).toBe(Number(res.headers['retry-after']));
+    expect(res.json().error).toBe('rate_limited');
     expect(rows(h)).toHaveLength(5);
     expect((await post(h, valid(id), '203.0.113.9')).statusCode).toBe(201);
   });
@@ -275,5 +277,112 @@ describe('createWebhookLeadSink', () => {
     expect(m.lastStatus?.()).toBe('network');
     m.failStatus = 401;
     expect(m.lastStatus?.()).toBe(401);
+  });
+});
+
+describe('toHqBody and the hq format', () => {
+  it('maps a lead to HQ\'s inbound fields', () => {
+    const b = toHqBody(payload);
+    expect(b.website).toBe('');
+    expect(b.page).toBe('/wordpress-check');
+    expect(b.hp).toBe('');
+    expect(b.company).toBe('');
+    expect(b.phone).toBe('');
+    expect(b.name).toBe(payload.name);
+    expect(b.email).toBe(payload.email);
+    const lines = b.message.split('\n');
+    expect(lines).toContain('Finding: Title <a>');
+    expect(lines).toContain('Severity: critical');
+    expect(lines).toContain('Score: 72');
+    expect(lines).toContain('Scanned URL: https://example.com/');
+    expect(lines).toContain('Note: hi');
+  });
+
+  it('uses n/a for a null score and omits an absent note', () => {
+    const b = toHqBody({ ...payload, note: undefined, scan: { ...payload.scan, score: null } });
+    expect(b.message.split('\n')).toContain('Score: n/a');
+    expect(b.message).not.toContain('Note:');
+  });
+
+  it('cuts over-long fields on code points and never throws', () => {
+    const b = toHqBody({
+      ...payload,
+      name: 'n'.repeat(300),
+      note: 'x'.repeat(10_000),
+      scan: { ...payload.scan, url: 'https://e.com/' + 'a'.repeat(900) },
+    });
+    expect(b.name.length).toBe(200);
+    expect([...b.message].length).toBeLessThanOrEqual(5000);
+    expect(b.website).toBe('');
+    const emoji = toHqBody({ ...payload, name: '😀'.repeat(201), note: '😀'.repeat(6000) });
+    expect([...emoji.name].length).toBe(200);
+    expect(emoji.name).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect([...emoji.message].length).toBe(5000);
+    expect(emoji.message).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
+
+  it('format hq posts toHqBody with the token header; the default stays generic', async () => {
+    let init: RequestInit | undefined;
+    const http = (async (_u: string, i: RequestInit) => ((init = i), new Response('ok', { status: 200 }))) as never;
+    expect(await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'tok', format: 'hq' }, http).forward(payload)).toBe(true);
+    expect(JSON.parse(init!.body as string)).toEqual(toHqBody(payload));
+    expect((init!.headers as Record<string, string>)['x-inbound-token']).toBe('tok');
+    await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'tok' }, http).forward(payload);
+    expect(JSON.parse(init!.body as string)).toEqual(toWebhookBody(payload));
+  });
+});
+
+describe('POST /lead: only addresses HQ accepts', () => {
+  it.each(['a@example.c1', 'a@1.2.3.4', 'a@example.x', 'a@shop.xn--p1ai'])('rejects %s with the fixed 400 and stores nothing', async (email) => {
+    const h = harness();
+    const id = await doneScan(h);
+    const res = await post(h, valid(id, { email }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'bad_request' });
+    expect(rows(h)).toHaveLength(0);
+    expect(h.leadSink.sent).toHaveLength(0);
+  });
+
+  it.each(['ada+shop@example.org', 'ada@mail.shop.example.co.uk', "o'brien@example.io", 'first.last@sub.example.com'])('accepts %s', async (email) => {
+    const h = harness();
+    const id = await doneScan(h);
+    expect((await post(h, valid(id, { email }))).statusCode).toBe(201);
+    expect(rows(h)).toHaveLength(1);
+  });
+});
+
+describe('permanent failures', () => {
+  const failing = (status: number | 'network') => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = status;
+    return sink;
+  };
+  it.each([400, 404, 410, 413, 422])('a %i answer marks the lead failed, keeps the row, and it is no longer pending or retried', async (status) => {
+    const sink = failing(status);
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    expect((await post(h, valid(id))).statusCode).toBe(201);
+    expect(rows(h)).toHaveLength(1);
+    expect(rows(h)[0]).toMatchObject({ failed_status: status });
+    expect(rows(h)[0]!.failed_at).toEqual(expect.any(String));
+    expect(h.store.pendingLeads()).toHaveLength(0);
+    let calls = 0;
+    const counting = { forward: async () => (calls++, false), lastStatus: () => status } as never;
+    expect(await retryPendingLeads(h.store, counting)).toBe(0);
+    expect(calls).toBe(0);
+    expect(h.store.failedLeadsToAlert()).toEqual([{ id: rows(h)[0]!.id, status }]);
+  });
+
+  it.each([401, 402, 403, 405, 407, 408, 409, 429, 451, 500, 502, 503, 'network'] as const)('a %s answer stays pending and retryable', async (status) => {
+    const sink = failing(status);
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    await post(h, valid(id));
+    expect(rows(h)[0]).toMatchObject({ status: 'pending', failed_at: null, failed_status: null });
+    expect(h.store.pendingLeads()).toHaveLength(1);
+    expect(h.store.failedLeadsToAlert()).toEqual([]);
+    sink.fail = false;
+    expect(await retryPendingLeads(h.store, sink)).toBe(1);
   });
 });

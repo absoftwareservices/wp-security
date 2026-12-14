@@ -16,7 +16,7 @@ export function eventRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply
         .code(429)
         .header('retry-after', String(limit.retryAfterSec))
-        .send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSec: limit.retryAfterSec });
+        .send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSeconds: limit.retryAfterSec });
     }
     events.emit('fix_clicked');
     return reply.code(204).send();

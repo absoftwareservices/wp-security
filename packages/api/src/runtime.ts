@@ -115,7 +115,7 @@ export async function createRuntime(env: Env, overrides: Partial<RuntimeOverride
       logger.warn('mail_disabled');
     }
 
-    const leadSink = overrides.leadSink ?? createWebhookLeadSink({ url: config.leadWebhookUrl, token: config.secrets.leadWebhookToken });
+    const leadSink = overrides.leadSink ?? createWebhookLeadSink({ url: config.leadWebhookUrl, token: config.secrets.leadWebhookToken, format: config.leadWebhookFormat });
     const events = createLogEventSink(logger);
     // No allowlist argument, ever: the test-only allowlist is not reachable from here.
     const limits = (overrides.createLimits ?? createLimits)(store, config, now);

@@ -86,6 +86,6 @@ Vulnerability data last updated 2026-12-11T00:00:00Z
 - [https:\/\/www\.cve.org/Legal/TermsOfUse](<https://www.cve.org/Legal/TermsOfUse>)
 - [Wordfence: Example Forms \<= 2.1 - Cross-Site Scripting](<https://www.wordfence.com/threat-intel/vulnerabilities/id/00000000-0000-0000-0000-000000000000>)
 
-[How the score works](<https://github.com/absoftware/wp-audit#how-the-score-works>)
+[How the score works](<https://github.com/absoftwareservices/wp-security#how-the-score-works>)
 
 [Want these fixed for you?](<https://example.com/wp-audit>)
