@@ -61,7 +61,7 @@ export interface Store {
 
   createReportLink(l: { tokenHash: string; scanId: string; expiresAt: string }): void;
   getReportByToken(token: string): { scan: ScanRow; report: Report } | undefined;
-  /** Deletes the scan (and its report and links) the token points to. */
+  /** Deletes the scan (and its report and links) the token points to, even if the link has expired. */
   deleteByToken(token: string): boolean;
 
   addEmailRequest(r: { id: string; scanId: string; email: string; emailHash: string }): void;
@@ -174,7 +174,8 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
       `SELECT s.* FROM report_links l JOIN scans s ON s.id = l.scan_id
        WHERE l.token_hash = ? AND l.expires_at > ?`,
     ),
-    deleteScan: db.prepare('DELETE FROM scans WHERE id = ?'),
+    // Ignores expires_at on purpose: deletion on request works until the scan itself expires.
+    deleteByLink: db.prepare('DELETE FROM scans WHERE id IN (SELECT scan_id FROM report_links WHERE token_hash = ?)'),
 
     addEmail: db.prepare(
       'INSERT INTO email_requests (id, scan_id, email, email_hash, created_at) VALUES (@id, @scanId, @email, @emailHash, @createdAt)',
@@ -260,9 +261,7 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
       return { scan, report: scan.report };
     },
     deleteByToken(token) {
-      const r = q.linkScan.get(hashToken(token), iso()) as ScanDbRow | undefined;
-      if (!r) return false;
-      return q.deleteScan.run(r.id).changes > 0;
+      return q.deleteByLink.run(hashToken(token)).changes > 0;
     },
 
     addEmailRequest(r) {

@@ -151,6 +151,29 @@ describe('report links', () => {
   });
 });
 
+describe('deleteByToken after link expiry', () => {
+  it('deletes the scan behind an expired link, keeps leads, and is false the second time', () => {
+    const { s, raw } = withRaw();
+    scan(s, 'a');
+    s.finishScan('a', report);
+    const token = randomToken();
+    s.createReportLink({ tokenHash: hashToken(token), scanId: 'a', expiresAt: iso(new Date(clock.getTime() - 1000)) });
+    s.addEmailRequest({ id: 'e1', scanId: 'a', email: 'x@example.com', emailHash: 'H' });
+    s.addLead({
+      id: 'l1', scanId: 'a', findingId: 'f', name: 'n', email: 'e', emailHash: 'H2',
+      scanUrl: 'u', scanScore: null, findingTitle: 't', findingSeverity: 'info', status: 'pending',
+    });
+    expect(s.getReportByToken(token)).toBeUndefined();
+    expect(s.deleteByToken(token)).toBe(true);
+    expect(s.getScan('a')).toBeUndefined();
+    expect(raw.prepare('SELECT count(*) c FROM report_links').get()).toEqual({ c: 0 });
+    expect(raw.prepare('SELECT count(*) c FROM email_requests').get()).toEqual({ c: 0 });
+    expect(s.pendingLeads().map((l) => l.id)).toEqual(['l1']);
+    expect(s.deleteByToken(token)).toBe(false);
+    expect(s.deleteByToken(randomToken())).toBe(false);
+  });
+});
+
 describe('email requests', () => {
   it('markEmailSent blanks the raw address and keeps the hash', () => {
     const { s, raw } = withRaw();
@@ -209,6 +232,13 @@ describe('limits and meta', () => {
     expect(s.hit('k', 60)).toBe(2);
     expect(s.hit('other', 60)).toBe(1);
     clock = new Date(clock.getTime() + 61_000);
+    expect(s.hit('k', 60)).toBe(1);
+  });
+
+  it('a hit exactly windowSec old does not count', () => {
+    const s = fresh();
+    s.hit('k', 60);
+    clock = new Date(clock.getTime() + 60_000);
     expect(s.hit('k', 60)).toBe(1);
   });
 
