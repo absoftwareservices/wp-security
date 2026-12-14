@@ -1,0 +1,19 @@
+# Docker build context is the repo root (server/compose.yaml: context "..").
+# Only the root manifests, packages/core and packages/api are needed by server/Dockerfile.
+.git
+.github
+.superpowers
+.DS_Store
+.env*
+**/.env*
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+coverage
+docs
+*.md
+**/*.md
+server
+# The cli is not shipped; only its manifest is needed so the lockfile still matches.
+packages/cli/*
+!packages/cli/package.json

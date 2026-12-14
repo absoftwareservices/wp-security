@@ -1,0 +1,122 @@
+# Run from this directory:  docker compose --env-file /etc/wp-audit/compose.env up -d
+#
+# Two env files live OUTSIDE the repo (see RUNBOOK.md, "First deploy"). Neither is committed:
+#   /etc/wp-audit/compose.env  non-secret deployment values for compose itself (API_HOSTNAME)
+#   /etc/wp-audit/api.env      the service's variables, including secrets; root-owned, mode 0600
+# No secret value appears in this file, in the image, or in the build context.
+
+name: wp-audit
+
+services:
+  api:
+    image: wp-audit-api:local
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    # PID 1 reaps children and forwards signals.
+    init: true
+    # The service waits up to 30 s for running scans and jobs on SIGTERM; give it a little longer
+    # than that before Docker sends SIGKILL.
+    stop_grace_period: 35s
+    # No `ports:`. Only caddy is reachable from outside; the api is reachable on the private
+    # network below and nowhere else.
+    env_file:
+      - /etc/wp-audit/api.env
+    environment:
+      # Non-secret values fixed by the container layout (they override the env file).
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DATA_DIR: /data
+      # Caddy is the only proxy; trust only the network below. Fixed here, not in api.env: this
+      # value overrides the env file, and it must match the subnet at the bottom of this file.
+      TRUSTED_PROXY_CIDRS: 172.30.0.0/24
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+    volumes:
+      - wp-audit-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.5
+    pids_limit: 256
+    # Explicit resolvers: the host firewall blocks the cloud metadata server, which is
+    # otherwise the VM's resolver. Must match the resolver set in host/firewall.nft.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine # RELEASE STEP: pin the digest
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # The one place to change the hostname: API_HOSTNAME in /etc/wp-audit/compose.env.
+      API_HOSTNAME: ${API_HOSTNAME:?set API_HOSTNAME in /etc/wp-audit/compose.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks:
+      - internal
+
+volumes:
+  wp-audit-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  # Shared by api and caddy only. The fixed subnet and bridge name are what host/firewall.nft
+  # matches, and the subnet is what TRUSTED_PROXY_CIDRS trusts. Change them together.
+  internal:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: wpaudit0
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

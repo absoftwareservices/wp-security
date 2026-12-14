@@ -30,3 +30,45 @@ Internal. This lists what has NOT been checked against the real world yet. The a
 - [ ] Check the Wordfence Intelligence terms in THIRD-PARTY-NOTICES.md and the README are still current (<https://www.wordfence.com/threat-intel/> and <https://www.wordfence.com/terms-of-service/>). The terms say Defiant may change them; if they did, update the text. The README links were checked against the terms text we were given; Wordfence's site blocked automated checks, so open the links in a browser once.
 - [ ] Wordfence licence: any published package or hosted file that contains Wordfence data or a vulnerability index built from it must ship Defiant's copyright notice and the full terms (THIRD-PARTY-NOTICES.md) with it. The npm packages currently ship only `dist`, so add THIRD-PARTY-NOTICES.md to each package's `files` (copy it in at build time) before publishing, and to any published vulnerability index.
 - [ ] Never commit or ship a Wordfence API key. The web service holds its own key on the server; it must not be shared, sold or passed to users.
+
+## API and server (owner decisions and live-host checks)
+
+Internal. `packages/api` and `server/` are tested offline (loopback fake site, fakes for every outside service) and the server files are checked statically. Nothing below has been done against a real host or real service yet. See `packages/api/README.md`, `server/RUNBOOK.md` and `server/gcp.md`.
+
+### Launch gate
+
+- [ ] Do not launch before Plan 3's report page exists and the emailed link (`PUBLIC_BASE_URL`/report/<token>) points at it (today it returns JSON); the checklist item 'the link opens' must be checked against the real page. Until then only `/report/<token>.html` shows a page.
+
+### Decisions and accounts
+
+- [ ] Reserve the static external IP before DNS, and publish it as `SCANNER_IPS` together with the explainer page and its opt-out instructions, before the first public scan.
+- [ ] Decide the API hostname and DNS (the runbook uses `audit-api.example.com` as a placeholder; set `API_HOSTNAME`, `PUBLIC_BASE_URL` and `WEBSITE_ORIGIN`).
+- [ ] Create a dedicated service account for the VM (no project roles; no secret role in secrets mode A).
+- [ ] Decide the HQ-project isolation conflict: the service must run alone and hold no credentials for other company systems, which clashes with hosting it inside the HQ Google Cloud project. Either use a separate project or record the exception.
+- [ ] Read the Google Cloud acceptable-use policy (and any other host's) for outbound scanning of third-party sites, and record the answer.
+- [ ] Create the Turnstile (or chosen bot-check) site key and secret key (`TURNSTILE_SECRET`).
+- [ ] Create the Resend account, verify the sending domain (SPF and DKIM) and set `MAIL_FROM`; send a test report email and check it arrives and the link opens.
+- [ ] Create the company Wordfence Intelligence account and API key (`WORDFENCE_API_KEY`); never share or reuse a personal key.
+- [ ] Email wfi-support@wordfence.com about serving the slim vulnerability index publicly. Keep `PUBLIC_VULN_INDEX=false` until their confirmation is in writing, and keep that confirmation.
+- [ ] Agree the JSON contract of the HQ lead endpoint (`LEAD_WEBHOOK_URL`) with whoever owns it, and issue a dedicated token that can only create leads (`LEAD_WEBHOOK_TOKEN`). This is the one credential the service holds for a company system: record it as a flagged exception.
+- [ ] Create the backup bucket and a write-only backup service account (object creation only), choose whether to encrypt backups (`BACKUP_AGE_RECIPIENT`), and set bucket versioning or lifecycle.
+- [ ] Make sure `.superpowers/` (plans, reviews, reports) is not published: it is git-ignored and excluded from the image (`.dockerignore`), but check the published repository and any package contents before release.
+
+### Live-host verification
+
+- [ ] `nft -c -f server/host/firewall.nft` passes on the real host (it has never been run through `nft -c`), the rules load, and they still work after a Docker restart and a reboot (Docker's own rules and `flush ruleset` interaction).
+- [ ] From inside the container and from the host, `curl http://169.254.169.254/` and a private-range address are blocked; outbound DNS, NTP and DHCP still work.
+- [ ] `docker compose build`, boot on the host with the real env files (outside the repository, root-only), and `/healthz` answers through Caddy over https.
+- [ ] Caddy log redaction check with a real report token: request `/report/<token>`, then confirm the token appears nowhere in the access log, the error log or `docker logs`.
+- [ ] The first real scan, against a site the owner controls: false alarms, scan time, request count in the site's own log (at most 80, with the tool's User-Agent), and that no secret contents appear in the report or the logs.
+- [ ] The daily vulnerability download works with the real key (feed size, skipped records, backoff on 429), `/healthz` shows a fresh snapshot, and the stale-snapshot alert reaches `ALERT_WEBHOOK_URL` when the snapshot is made old on purpose.
+- [ ] A lead submitted from a real report reaches the HQ endpoint with the token, as JSON, and a wrong token leaves the lead pending (watch the logs).
+- [ ] Take a backup, restore it on a different machine from the write-only setup (restore drill), and open the restored database.
+- [ ] Add uptime monitoring on `/healthz` and an alert for the stale-snapshot message.
+- [ ] Delete on request, both forms: `DELETE /report/<token>` (from the website's origin too: the browser preflight must allow DELETE) and the delete-email script against the live database; after the script, the emailed link answers 404.
+- [ ] Backups: after a restart on the same day the service does not write a second file; with the job made to fail, a `backup failed` alert arrives; `backup.sh` refuses a newest file older than 36 hours.
+
+### Open gaps
+
+- [ ] Write a delete-by-domain procedure (or script) for abuse complaints from a site owner. None exists yet: `DENY_DOMAINS` blocks future scans of a domain, but stored scans of it have to be removed by hand until then.
+- [ ] Decide whether leads should also expire. Today the 30-day expiry removes scans, report links and email requests, and leaves leads in place until they are deleted on request.
