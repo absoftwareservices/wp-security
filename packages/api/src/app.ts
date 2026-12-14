@@ -1,0 +1,55 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import type { Config } from './config.js';
+import type { Logger } from './logger.js';
+import { healthRoutes } from './routes/health.js';
+
+export interface AppDeps {
+  config: Config;
+  logger: Logger;
+  version: string;
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const { config, logger } = deps;
+  // Fastify's own request logging is off: it could print URLs with tokens,
+  // headers or bodies. Only our redacting logger writes anything.
+  const app = Fastify({
+    logger: false,
+    trustProxy: config.trustedProxyCidrs.length > 0 ? config.trustedProxyCidrs : false,
+    bodyLimit: 16_384,
+    connectionTimeout: 30_000,
+    requestTimeout: 30_000,
+  });
+
+  // Registered before any route, so it applies to every response.
+  void app.register(cors, { origin: [config.websiteOrigin] });
+
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('referrer-policy', 'no-referrer');
+    return payload;
+  });
+
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.setErrorHandler((err: { statusCode?: number; code?: string }, _req, reply) => {
+    const status = err.statusCode;
+    if (status === 413) {
+      void reply.code(413).send({ error: 'payload_too_large' });
+      return;
+    }
+    if (status !== undefined && status >= 400 && status < 500) {
+      void reply.code(400).send({ error: 'bad_request' });
+      return;
+    }
+    // Never log the message or stack: they can carry target or secret text.
+    logger.error('unhandled_error', { code: typeof err.code === 'string' ? err.code : 'unknown' });
+    void reply.code(500).send({ error: 'internal' });
+  });
+
+  healthRoutes(app, deps.version);
+  return app;
+}
