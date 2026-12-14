@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -147,6 +147,77 @@ describe('runVulnSync', () => {
     out.push(JSON.stringify(await run((async () => { throw new FeedRateLimitedError(); }) as typeof fetchWordfenceFeed)));
     expect(alerts.length).toBeGreaterThan(0);
     expect([...out, ...alerts].join('\n')).not.toContain(KEY);
+  });
+});
+
+describe('runVulnSync containment', () => {
+  const boom = (async () => {
+    throw new Error('x');
+  }) as typeof fetchWordfenceFeed;
+
+  it('a non-429 failure leaves the backoff meta untouched', async () => {
+    const { run, store } = setup();
+    expect((await run(boom)).status).toBe('failed');
+    expect(store.getMeta('vuln.nextAttemptAt')).toBeUndefined();
+    expect(store.getMeta('vuln.rateLimitCount')).toBeUndefined();
+    store.setMeta('vuln.nextAttemptAt', '2000-01-01T00:00:00.000Z');
+    store.setMeta('vuln.rateLimitCount', '2');
+    expect((await run(boom)).status).toBe('failed');
+    expect(store.getMeta('vuln.nextAttemptAt')).toBe('2000-01-01T00:00:00.000Z');
+    expect(store.getMeta('vuln.rateLimitCount')).toBe('2');
+  });
+
+  it('a write failure (data dir is a file) returns failed and keeps the old snapshot', async () => {
+    const { holder, run } = setup();
+    await run(feedOf(sample));
+    const prev = holder.current();
+    const before = readFileSync(join(dir, 'vuln-index.json'), 'utf8');
+    const holder2 = createSnapshotHolder(dir);
+    holder2.replace(prev!);
+    const store = openStore(':memory:', now);
+    const blocker = join(dir, 'blocker');
+    writeFileSync(blocker, 'x');
+    const r = await runVulnSync({ key: KEY, dir: blocker, holder: holder2, store, feed: feedOf(sample), now, alert: () => {} });
+    expect(r.status).toBe('failed');
+    expect(holder2.current()).toBe(prev);
+    expect(readFileSync(join(dir, 'vuln-index.json'), 'utf8')).toBe(before);
+  });
+
+  it('a rename failure (a directory holds the target name) removes tmp and keeps memory', async () => {
+    const holder = createSnapshotHolder(dir);
+    const store = openStore(':memory:', now);
+    mkdirSync(join(dir, 'vuln-index.json'));
+    const r = await runVulnSync({ key: KEY, dir, holder, store, feed: feedOf(sample), now, alert: () => {} });
+    expect(r.status).toBe('failed');
+    expect(existsSync(join(dir, 'vuln-index.json.tmp'))).toBe(false);
+    expect(statSync(join(dir, 'vuln-index.json')).isDirectory()).toBe(true);
+    expect(holder.current()).toBeUndefined();
+  });
+
+  it('a throwing alert is harmless', async () => {
+    const holder = createSnapshotHolder(dir);
+    const store = openStore(':memory:', now);
+    const r = await runVulnSync({ key: KEY, dir, holder, store, feed: boom, now, alert: () => { throw new Error('down'); } });
+    expect(r.status).toBe('failed');
+  });
+
+  it('a throwing setMeta after a good swap still returns updated', async () => {
+    const holder = createSnapshotHolder(dir);
+    const real = openStore(':memory:', now);
+    const store = { ...real, setMeta: () => { throw new Error('db'); } };
+    const alerts: string[] = [];
+    const r = await runVulnSync({ key: KEY, dir, holder, store, feed: feedOf(sample), now, alert: (m) => alerts.push(m) });
+    expect(r.status).toBe('updated');
+    expect(holder.current()).toBeDefined();
+    expect(alerts).toEqual([]);
+  });
+
+  it('a throwing getMeta is contained as failed', async () => {
+    const holder = createSnapshotHolder(dir);
+    const real = openStore(':memory:', now);
+    const store = { ...real, getMeta: () => { throw new Error('db'); } };
+    const r = await runVulnSync({ key: KEY, dir, holder, store, feed: feedOf(sample), now, alert: () => {} });
+    expect(r.status).toBe('failed');
   });
 });
 

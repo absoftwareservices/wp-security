@@ -26,6 +26,8 @@ describe('GET /vuln-index.json', () => {
     expect(res.headers['cache-control']).toBe('public, max-age=3600');
     expect(res.headers['content-type']).toContain('application/json');
     const parsed = parseIndex(JSON.parse(res.body));
+    expect(parsed).toEqual(idx);
+    expect(res.body).toBe(JSON.stringify(idx));
     expect(parsed.notices).toEqual(idx.notices);
     expect(parsed.notices.length).toBeGreaterThan(0);
   });

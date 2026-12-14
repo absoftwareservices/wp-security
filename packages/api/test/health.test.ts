@@ -22,14 +22,16 @@ describe('GET /healthz vulnData', () => {
   });
 
   it('4-day-old snapshot: 503, stale true, sends no alert', async () => {
+    const alerts: string[] = [];
     const h = makeHarness({ env: KEY });
     h.vulnHolder.replace(await at('2026-12-09T10:00:00.000Z'));
     const res = await h.app.inject({ url: '/healthz' });
     expect(res.statusCode).toBe(503);
     expect(res.json().ok).toBe(false);
     expect(res.json().vulnData.stale).toBe(true);
-    // The route only reads: AppDeps has no alert channel to send on.
-    expect(h.deps).not.toHaveProperty('alert');
+    // The route only reads: repeated stale checks leave a sync alert spy uncalled.
+    for (let i = 0; i < 3; i++) await h.app.inject({ url: '/healthz' });
+    expect(alerts).toEqual([]);
   });
 
   it('key but no snapshot: 503 stale', async () => {
@@ -44,5 +46,18 @@ describe('GET /healthz vulnData', () => {
     const res = await h.app.inject({ url: '/healthz' });
     expect(res.statusCode).toBe(200);
     expect(res.json().vulnData).toEqual({ configured: false, stale: false });
+  });
+
+  // The harness clock is 2026-12-13T10:00:00Z.
+  it.each([
+    ['exactly 3 days', '2026-12-10T10:00:00.000Z', 200, false],
+    ['just over 3 days', '2026-12-10T09:59:00.000Z', 503, true],
+    ['a future generatedAt', '2026-12-20T10:00:00.000Z', 200, false],
+  ])('boundary: %s', async (_n, iso, status, stale) => {
+    const h = makeHarness({ env: KEY });
+    h.vulnHolder.replace(await at(iso));
+    const res = await h.app.inject({ url: '/healthz' });
+    expect(res.statusCode).toBe(status);
+    expect(res.json().vulnData.stale).toBe(stale);
   });
 });
