@@ -15,12 +15,15 @@
 	# Default logger: Caddy's own and reverse_proxy error logs, which include request.uri.
 	# Report links carry a secret token in the PATH (/report/<token>), so the logged uri is cut
 	# to its first path segment ("/report", "/scan", ...): no token, no scan id, no query string.
+	# Client addresses (remote_ip, client_ip) are deleted too: they are kept only as keyed hashes.
 	# The same filter is repeated on the access log below; a test fails if a log block lacks it.
 	log {
 		output stderr
 		format filter {
 			wrap json
 			request>uri regexp ^(/[^/?]*).*$ "$1"
+			request>remote_ip delete
+			request>client_ip delete
 			request>headers>Authorization delete
 			request>headers>Cookie delete
 			request>headers>Referer delete
@@ -44,6 +47,8 @@
 		format filter {
 			wrap json
 			request>uri regexp ^(/[^/?]*).*$ "$1"
+			request>remote_ip delete
+			request>client_ip delete
 			request>headers>Authorization delete
 			request>headers>Cookie delete
 			request>headers>Referer delete

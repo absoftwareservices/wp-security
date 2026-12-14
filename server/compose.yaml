@@ -14,6 +14,11 @@ services:
       context: ..
       dockerfile: server/Dockerfile
     restart: unless-stopped
+    # PID 1 reaps children and forwards signals.
+    init: true
+    # The service waits up to 30 s for running scans and jobs on SIGTERM; give it a little longer
+    # than that before Docker sends SIGKILL.
+    stop_grace_period: 35s
     # No `ports:`. Only caddy is reachable from outside; the api is reachable on the private
     # network below and nowhere else.
     env_file:
@@ -24,7 +29,8 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       DATA_DIR: /data
-      # Caddy is the only proxy; trust only the network below.
+      # Caddy is the only proxy; trust only the network below. Fixed here, not in api.env: this
+      # value overrides the env file, and it must match the subnet at the bottom of this file.
       TRUSTED_PROXY_CIDRS: 172.30.0.0/24
     read_only: true
     tmpfs:
@@ -65,6 +71,7 @@ services:
   caddy:
     image: caddy:2-alpine # RELEASE STEP: pin the digest
     restart: unless-stopped
+    init: true
     depends_on:
       - api
     ports:

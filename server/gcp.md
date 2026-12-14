@@ -259,7 +259,7 @@ If the zone is on Cloudflare: create the `A` record for the API hostname pointin
 it to **DNS only** (grey cloud) for the first deploy. Caddy's automatic certificate (ACME HTTP and TLS challenges) works with
 DNS only. If you later switch to **proxied** (orange cloud): every client IP the server sees becomes a Cloudflare address, which
 breaks the per-IP limits (all visitors look like a few IPs) unless you also (1) add Cloudflare's published IP ranges to
-`TRUSTED_PROXY_CIDRS` and to Caddy's `trusted_proxies` with the real-client-IP header (`CF-Connecting-IP`), which this repository does not
+`TRUSTED_PROXY_CIDRS` (change it in `server/compose.yaml`: it is fixed there and takes precedence over the service's env file) and to Caddy's `trusted_proxies` with the real-client-IP header (`CF-Connecting-IP`), which this repository does not
 do, and (2) allow only Cloudflare's ranges on 80/443 in the VPC firewall. Do not switch without making those changes and re-running the
 live-host checks. Use the `cf` CLI for record changes (the owner's own account).
 

@@ -180,6 +180,21 @@ describe('compose.yaml', () => {
   it('feeds the hostname to caddy from API_HOSTNAME', () => {
     expect(caddy).toContain('API_HOSTNAME');
   });
+  it('gives the app a 35 second stop grace period and both services an init process', () => {
+    expect(api).toMatch(/^\s+stop_grace_period: 35s\s*$/m);
+    expect(api).toMatch(/^\s+init: true\s*$/m);
+    expect(caddy).toMatch(/^\s+init: true\s*$/m);
+  });
+  it('fixes TRUSTED_PROXY_CIDRS in the compose file, and the docs say to change it there', () => {
+    expect(api).toMatch(/^\s+TRUSTED_PROXY_CIDRS: 172\.30\.0\.0\/24\s*$/m);
+    const gcp = read('server/gcp.md');
+    const at = gcp.indexOf('TRUSTED_PROXY_CIDRS');
+    expect(at).toBeGreaterThan(-1);
+    const para = gcp.slice(Math.max(0, gcp.lastIndexOf('\n\n', at)), gcp.indexOf('\n\n', at));
+    expect(para).toMatch(/compose\.yaml/);
+    expect(para).not.toMatch(/api\.env/);
+    expect(read('server/.env.example')).toMatch(/Compose fixes these four[^\n]*\n[^\n]*\nPORT=\nHOST=\nDATA_DIR=\nTRUSTED_PROXY_CIDRS=/);
+  });
 });
 
 describe('Caddyfile', () => {
@@ -230,6 +245,9 @@ describe('Caddyfile', () => {
       expect(b, b).toMatch(/request>headers>Authorization\s+delete/);
       expect(b, b).toMatch(/request>headers>Cookie\s+delete/);
       expect(b, b).toMatch(/request>headers>Referer\s+delete/);
+      // client addresses are kept only as keyed hashes (README): the proxy log must not hold them
+      expect(b, b).toMatch(/request>remote_ip\s+delete/);
+      expect(b, b).toMatch(/request>client_ip\s+delete/);
     }
   });
   it('the block checker rejects a log block without a uri filter', () => {
