@@ -11,6 +11,8 @@ import { scanRoutes } from './routes/scan.js';
 import type { ScanService } from './scans/service.js';
 import type { BotCheck } from './security/botcheck.js';
 import type { Limits } from './security/limits.js';
+import type { Mailer } from './mail/mailer.js';
+import { reportRoutes } from './routes/report.js';
 
 export interface AppDeps {
   config: Config;
@@ -22,6 +24,7 @@ export interface AppDeps {
   scanService: ScanService;
   events: EventSink;
   vulnHolder: SnapshotHolder;
+  mailer: Mailer;
   /** Tests only: the clock the health check uses. */
   now?: () => Date;
 }
@@ -34,6 +37,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     logger: false,
     trustProxy: config.trustedProxyCidrs.length > 0 ? config.trustedProxyCidrs : false,
     bodyLimit: 16_384,
+    // Long ids and tokens reach the handlers (which answer 404) instead of a router-level 414.
+    maxParamLength: 2048,
     connectionTimeout: 30_000,
     requestTimeout: 30_000,
   });
@@ -74,5 +79,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   vulnIndexRoutes(app, { enabled: config.publicVulnIndex, holder: deps.vulnHolder });
   scanRoutes(app, deps.scanService);
+  reportRoutes(app, deps);
   return app;
 }

@@ -1,0 +1,122 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createMemoryMailer, createResendMailer, retryPendingEmails, buildReportEmail } from '../src/mail/mailer.js';
+import { makeHarness } from './helpers.js';
+
+const KEY = 're_secret_key_123';
+const msg = { to: 'a.person@example.org', subject: 'Subject', text: 'Body' };
+
+describe('createResendMailer', () => {
+  it('posts to the fixed URL with the key only in the authorization header', async () => {
+    const http = vi.fn(async (_u: unknown, _i?: RequestInit) => new Response('{}', { status: 200 }));
+    const mailer = createResendMailer({ apiKey: KEY, from: 'reports@example.com', http: http as unknown as typeof fetch });
+    expect(await mailer.send(msg)).toBe('sent');
+    const [url, init] = http.mock.calls[0]!;
+    expect(url).toBe('https://api.resend.com/emails');
+    expect(init!.method).toBe('POST');
+    expect(init!.redirect).toBe('error');
+    expect(init!.signal).toBeInstanceOf(AbortSignal);
+    expect((init!.headers as Record<string, string>).authorization ?? (init!.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
+    expect(String(init!.body)).not.toContain(KEY);
+    expect(JSON.parse(String(init!.body))).toEqual({ from: 'reports@example.com', to: [msg.to], subject: msg.subject, text: msg.text });
+    expect(String(url)).not.toContain(KEY);
+  });
+
+  it.each([
+    ['a 4xx', async () => new Response('no', { status: 422 })],
+    ['a 5xx', async () => new Response('no', { status: 503 })],
+    ['a thrown error', async () => { throw new Error(`boom ${msg.to} ${KEY}`); }],
+    ['a timeout', async () => { throw new DOMException('timed out', 'TimeoutError'); }],
+    ['a refused redirect', async () => { throw new TypeError('redirect mode is set to error'); }],
+  ])('returns failed on %s without throwing or logging', async (_n, impl) => {
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'info')];
+    const out = vi.spyOn(process.stdout, 'write');
+    const err = vi.spyOn(process.stderr, 'write');
+    const mailer = createResendMailer({ apiKey: KEY, from: 'reports@example.com', http: impl as unknown as typeof fetch });
+    await expect(mailer.send(msg)).resolves.toBe('failed');
+    for (const s of [...spies, out, err]) {
+      const text = JSON.stringify(s.mock.calls);
+      expect(text).not.toContain(msg.to);
+      expect(text).not.toContain(KEY);
+    }
+    vi.restoreAllMocks();
+  });
+});
+
+describe('createMemoryMailer', () => {
+  it('records messages and can be told to fail', async () => {
+    const m = createMemoryMailer();
+    expect(await m.send(msg)).toBe('sent');
+    m.failing = true;
+    expect(await m.send(msg)).toBe('failed');
+    expect(m.sent).toHaveLength(1);
+  });
+});
+
+describe('buildReportEmail', () => {
+  it('names the report link, the explainer and the delete address, and avoids banned words', () => {
+    const m = buildReportEmail({ baseUrl: 'https://audit.example.com/', token: 'TOK', mailFrom: 'reports@example.com' });
+    expect(m.text).toContain('https://audit.example.com/report/TOK');
+    expect(m.text).toContain('reports@example.com');
+    expect(m.text).not.toMatch(/<[a-z]/i);
+    expect(`${m.subject}\n${m.text}`).not.toMatch(/secure|safe|hacked|verified/i);
+  });
+});
+
+describe('retryPendingEmails', () => {
+  async function pendingHarness() {
+    const h = makeHarness();
+    h.mailer.failing = true;
+    const { id } = await seedDoneScan(h);
+    const res = await h.app.inject({ method: 'POST', url: `/scan/${id}/email`, payload: { email: 'Pending.User@Example.org' } });
+    expect(res.statusCode).toBe(202);
+    return { h, id };
+  }
+  async function seedDoneScan(h: ReturnType<typeof makeHarness>) {
+    const res = await h.app.inject({ method: 'POST', url: '/scan', payload: { url: 'example.com', consent: true, botToken: 't' } });
+    const id = res.json().id as string;
+    await h.queue.onIdle();
+    await new Promise((r) => setTimeout(r, 0));
+    return { id };
+  }
+  const raw = (h: ReturnType<typeof makeHarness>) =>
+    h.rawDb.prepare('SELECT status, email, attempts FROM email_requests').all() as { status: string; email: string; attempts: number }[];
+
+  it('sends a pending request with a fresh working link and marks it sent', async () => {
+    const { h } = await pendingHarness();
+    expect(h.mailer.sent).toHaveLength(0);
+    expect(raw(h)[0]).toMatchObject({ status: 'pending', attempts: 1 });
+    h.mailer.failing = false;
+    h.advance(3_600_000);
+    await retryPendingEmails(h.deps);
+    expect(h.mailer.sent).toHaveLength(1);
+    expect(h.mailer.sent[0]!.to).toBe('pending.user@example.org');
+    const token = /\/report\/([A-Za-z0-9_-]{43})/.exec(h.mailer.sent[0]!.text)![1]!;
+    expect((await h.app.inject({ method: 'GET', url: `/report/${token}` })).statusCode).toBe(200);
+    expect(raw(h)[0]).toMatchObject({ status: 'sent', email: '' });
+    await retryPendingEmails(h.deps);
+    expect(h.mailer.sent).toHaveLength(1);
+  });
+
+  it('gives up after 3 failed attempts and blanks the address', async () => {
+    const { h } = await pendingHarness();
+    h.advance(3_600_000);
+    await retryPendingEmails(h.deps);
+    expect(raw(h)[0]).toMatchObject({ status: 'pending', attempts: 2 });
+    expect(raw(h)[0]!.email).not.toBe('');
+    h.advance(3_600_000);
+    await retryPendingEmails(h.deps);
+    expect(raw(h)[0]).toMatchObject({ status: 'failed', attempts: 3, email: '' });
+    h.mailer.failing = false;
+    await retryPendingEmails(h.deps);
+    expect(h.mailer.sent).toHaveLength(0);
+  });
+
+  it('gives up 24 hours after the request without sending again', async () => {
+    const { h } = await pendingHarness();
+    h.mailer.failing = false;
+    h.advance(24 * 3_600_000);
+    await retryPendingEmails(h.deps);
+    expect(h.mailer.sent).toHaveLength(0);
+    expect(raw(h)[0]).toMatchObject({ status: 'failed', email: '' });
+  });
+});

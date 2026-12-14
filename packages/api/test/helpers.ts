@@ -12,6 +12,7 @@ import { createScanService, type ScanRunnerFactory, type ScanService } from '../
 import { createFakeBotCheck, type BotCheck } from '../src/security/botcheck.js';
 import { createLimits, type Limits } from '../src/security/limits.js';
 import { noopEventSink, type EventSink } from '../src/events.js';
+import { createMemoryMailer } from '../src/mail/mailer.js';
 import { createSnapshotHolder, type SnapshotHolder } from '../src/vuln/sync.js';
 import { makeReport } from './report-fixture.js';
 
@@ -33,6 +34,7 @@ export interface TestHarness {
   limits: Limits;
   scanService: ScanService;
   vulnHolder: SnapshotHolder;
+  mailer: ReturnType<typeof createMemoryMailer>;
   queue: ReturnType<typeof createScanQueue>;
   lines: string[];
   advance(ms: number): void;
@@ -45,6 +47,7 @@ export function makeHarness(
     makeRunner?: ScanRunnerFactory;
     events?: EventSink;
     report?: Report;
+    mailer?: ReturnType<typeof createMemoryMailer>;
   } = {},
 ): TestHarness {
   let clock = new Date('2026-12-13T10:00:00.000Z');
@@ -66,6 +69,7 @@ export function makeHarness(
   const vulnHolder = createSnapshotHolder(mkdtempSync(join(tmpdir(), 'wpa-vuln-h-')));
   const lines: string[] = [];
   const logger = createLogger({ sink: (l) => lines.push(l) });
-  const deps: AppDeps = { config, logger, version: '9.9.9', store, limits, botCheck, scanService: service, events, vulnHolder, now };
-  return { deps, app: buildApp(deps), config, store, rawDb, limits, scanService: service, vulnHolder, queue, lines, advance: (ms) => (clock = new Date(clock.getTime() + ms)) };
+  const mailer = opts.mailer ?? createMemoryMailer();
+  const deps: AppDeps = { config, logger, version: '9.9.9', store, limits, botCheck, scanService: service, events, vulnHolder, mailer, now };
+  return { deps, app: buildApp(deps), config, store, rawDb, limits, scanService: service, vulnHolder, mailer, queue, lines, advance: (ms) => (clock = new Date(clock.getTime() + ms)) };
 }
