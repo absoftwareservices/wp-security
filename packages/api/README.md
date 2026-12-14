@@ -25,7 +25,7 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 
 Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE.
 
-**The emailed report link currently returns JSON.** The link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. The website's report page (a later plan) has to take over that address before the service is launched: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
+**The emailed report link returns JSON unless `REPORT_PAGE_URL` is set.** Without it the link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. Set `REPORT_PAGE_URL` to the website's report page (`https://absoftwareservices.com/wordpress-check/report`) so the link becomes `REPORT_PAGE_URL#<token>`: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
 
 ## Abuse limits
 
@@ -73,6 +73,7 @@ Read once at start. A missing or invalid value stops the start and the message n
 | `PORT` | no | `8080` | no | Listen port |
 | `HOST` | no | `0.0.0.0` | no | Listen address |
 | `PUBLIC_BASE_URL` | yes | none | no | Public address of this service; used in report links in emails. `https`, or `http` only for `localhost`, `127.0.0.1` or `[::1]` |
+| `REPORT_PAGE_URL` | no | none | no | The website page that renders the report. When set, the emailed link is `REPORT_PAGE_URL#<token>` (the token in the fragment, never sent to a server). Same rule as `PUBLIC_BASE_URL`: `https`, or `http` only for local hosts; a trailing slash is dropped. Unset: the link is `PUBLIC_BASE_URL/report/<token>` |
 | `WEBSITE_ORIGIN` | yes | none | no | The one origin allowed cross-origin access (`https://...`, or `http://localhost` for local work) |
 | `DATA_DIR` | yes | none | no | Directory for the database, the vulnerability snapshot and backups (mode 0700) |
 | `MAIL_FROM` | yes | none | no | From address for report emails (the domain must be verified at the email provider) |

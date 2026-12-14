@@ -111,6 +111,18 @@ describe('loadConfig', () => {
     }
   });
 
+  it('REPORT_PAGE_URL is optional, follows the PUBLIC_BASE_URL rule and loses a trailing slash', () => {
+    expect(loadConfig(valid).reportPageUrl).toBeUndefined();
+    for (const u of ['http://absoftwareservices.com/wordpress-check/report', 'http://localhost.evil.com/r', 'ftp://example.com/r', 'not a url']) {
+      expect(() => loadConfig({ ...valid, REPORT_PAGE_URL: u }), u).toThrow('Invalid configuration: REPORT_PAGE_URL');
+    }
+    for (const u of ['http://localhost:5173/wordpress-check/report', 'http://127.0.0.1:5173/r', 'http://[::1]:5173/r']) {
+      expect(loadConfig({ ...valid, REPORT_PAGE_URL: u }).reportPageUrl, u).toBe(u);
+    }
+    expect(loadConfig({ ...valid, REPORT_PAGE_URL: 'https://absoftwareservices.com/wordpress-check/report/' }).reportPageUrl).toBe('https://absoftwareservices.com/wordpress-check/report');
+    expect(loadConfig({ ...valid, REPORT_PAGE_URL: '' }).reportPageUrl).toBeUndefined();
+  });
+
   it('accepts http on localhost', () => {
     expect(
       loadConfig({ ...valid, WEBSITE_ORIGIN: 'http://localhost:4321' }).websiteOrigin,

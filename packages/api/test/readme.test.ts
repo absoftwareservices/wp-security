@@ -55,12 +55,13 @@ describe('packages/api/README.md', () => {
     expect(readme).not.toMatch(/\b(is|are|be|stays?|fully) (secure|safe)\b/i);
   });
 
-  it('says the emailed link returns JSON for now, and the release checklist gates the launch on the report page', () => {
-    expect(readme).toMatch(/emailed report link currently returns JSON/);
+  it('says the emailed link returns JSON unless REPORT_PAGE_URL is set, and the release checklist gates the launch on checking it in a real email', () => {
+    expect(readme).toMatch(/emailed report link returns JSON unless `REPORT_PAGE_URL` is set/);
     expect(readme).toMatch(/`\.html` form returns the HTML/);
     const checklist = readFileSync(new URL('../../../docs/RELEASE-CHECKLIST.md', import.meta.url), 'utf8');
-    expect(checklist).toMatch(/- \[ \] Do not launch before Plan 3's report page exists/);
-    expect(checklist).toContain("the checklist item 'the link opens'");
+    expect(checklist).toMatch(/- \[ \] Set `REPORT_PAGE_URL=https:\/\/absoftwareservices\.com\/wordpress-check\/report`/);
+    expect(checklist).toContain('check the link in a real email');
+    expect(readme).toContain('`REPORT_PAGE_URL` | no |');
   });
 
   it('names the right header for the lead token and the current alert coverage', () => {

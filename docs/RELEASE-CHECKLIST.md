@@ -37,7 +37,7 @@ Internal. `packages/api` and `server/` are tested offline (loopback fake site, f
 
 ### Launch gate
 
-- [ ] Do not launch before Plan 3's report page exists and the emailed link (`PUBLIC_BASE_URL`/report/<token>) points at it (today it returns JSON); the checklist item 'the link opens' must be checked against the real page. Until then only `/report/<token>.html` shows a page.
+- [ ] Set `REPORT_PAGE_URL=https://absoftwareservices.com/wordpress-check/report` in `api.env`, then check the link in a real email: it must be `REPORT_PAGE_URL#<token>` and open the report page with the report showing. Without the variable the link is `PUBLIC_BASE_URL/report/<token>`, which returns JSON (only `/report/<token>.html` shows a page); do not launch in that state.
 
 ### Decisions and accounts
 
