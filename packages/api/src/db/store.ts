@@ -1,0 +1,335 @@
+import Database from 'better-sqlite3';
+import { ReportSchema, type Report } from '@absoftware/wp-audit-core';
+import { hashToken } from '../security/hash.js';
+import { MIGRATIONS } from './schema.js';
+
+export type ScanStatus = 'queued' | 'running' | 'done' | 'failed';
+export type ScanErrorCode = 'scan_failed' | 'restarted' | 'not_auditable';
+
+export interface ScanRow {
+  id: string;
+  url: string;
+  hostKey: string;
+  status: ScanStatus;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  stage?: string;
+  checksDone?: number;
+  errorCode?: string;
+  /** Present only when the stored report parses with ReportSchema; a corrupt one reads as missing. */
+  report?: Report;
+}
+
+export interface EmailRow {
+  id: string;
+  scanId: string;
+  email: string;
+  emailHash: string;
+  attempts: number;
+  createdAt: string;
+}
+
+export interface LeadRow {
+  id: string;
+  scanId: string;
+  findingId: string;
+  name: string;
+  email: string;
+  emailHash: string;
+  note?: string;
+  scanUrl: string;
+  scanScore: number | null;
+  findingTitle: string;
+  findingSeverity: string;
+  status: 'pending' | 'forwarded';
+  createdAt: string;
+}
+
+export type NewLead = Omit<LeadRow, 'createdAt' | 'status'> & { status: 'pending' };
+
+export interface Store {
+  createScan(s: { id: string; url: string; hostKey: string; ipHash: string; toolVersion: string; status: 'queued' }): void;
+  getScan(id: string): ScanRow | undefined;
+  setScanRunning(id: string): void;
+  setScanProgress(id: string, p: { stage: string; checksDone: number }): void;
+  finishScan(id: string, report: Report): void;
+  failScan(id: string, code: ScanErrorCode): void;
+  findCachedScan(url: string, sinceIso: string): ScanRow | undefined;
+  failStaleRunning(): number;
+  queueDepth(): number;
+
+  createReportLink(l: { tokenHash: string; scanId: string; expiresAt: string }): void;
+  getReportByToken(token: string): { scan: ScanRow; report: Report } | undefined;
+  /** Deletes the scan (and its report and links) the token points to. */
+  deleteByToken(token: string): boolean;
+
+  addEmailRequest(r: { id: string; scanId: string; email: string; emailHash: string }): void;
+  markEmailSent(id: string): void;
+  recordEmailAttempt(id: string): number;
+  markEmailFailed(id: string): void;
+  pendingEmails(): EmailRow[];
+
+  addLead(l: NewLead): void;
+  markLeadForwarded(id: string): void;
+  pendingLeads(): LeadRow[];
+
+  /** `key` is an already-hashed string, never a raw IP, email or domain. */
+  hit(key: string, windowSec: number): number;
+  purgeHits(olderThanIso: string): void;
+
+  getMeta(k: string): string | undefined;
+  setMeta(k: string, v: string): void;
+
+  expire(nowIso: string, retentionDays: number): { scans: number; links: number; emails: number };
+  deleteByEmailHash(h: string): { emails: number; leads: number };
+  backupTo(file: string): Promise<void>;
+}
+
+const DAY_MS = 86_400_000;
+
+interface ScanDbRow {
+  id: string;
+  url: string;
+  host_key: string;
+  status: ScanStatus;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  stage: string | null;
+  checks_done: number | null;
+  error_code: string | null;
+  report_json: string | null;
+}
+
+function parseReport(json: string | null): Report | undefined {
+  if (json === null) return undefined;
+  try {
+    const parsed = ReportSchema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toScanRow(r: ScanDbRow): ScanRow {
+  const row: ScanRow = { id: r.id, url: r.url, hostKey: r.host_key, status: r.status, createdAt: r.created_at };
+  if (r.started_at !== null) row.startedAt = r.started_at;
+  if (r.finished_at !== null) row.finishedAt = r.finished_at;
+  if (r.stage !== null) row.stage = r.stage;
+  if (r.checks_done !== null) row.checksDone = r.checks_done;
+  if (r.error_code !== null) row.errorCode = r.error_code;
+  const report = parseReport(r.report_json);
+  if (report) row.report = report;
+  return row;
+}
+
+function migrate(db: Database.Database): void {
+  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
+  const cur = db.prepare('SELECT version FROM schema_version').get() as { version: number } | undefined;
+  const have = cur?.version ?? 0;
+  if (have > MIGRATIONS.length) throw new Error('unsupported_schema_version');
+  if (cur === undefined) db.prepare('INSERT INTO schema_version (version) VALUES (0)').run();
+  for (let v = have; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v] as string);
+      db.prepare('UPDATE schema_version SET version = ?').run(v + 1);
+    })();
+  }
+}
+
+export function openStore(path: string, now: () => Date = () => new Date()): Store {
+  const db = new Database(path);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    migrate(db);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  const iso = () => now().toISOString();
+
+  const q = {
+    createScan: db.prepare(
+      `INSERT INTO scans (id, url, host_key, ip_hash, tool_version, status, created_at)
+       VALUES (@id, @url, @hostKey, @ipHash, @toolVersion, @status, @createdAt)`,
+    ),
+    getScan: db.prepare('SELECT * FROM scans WHERE id = ?'),
+    setRunning: db.prepare("UPDATE scans SET status = 'running', started_at = ? WHERE id = ?"),
+    setProgress: db.prepare('UPDATE scans SET stage = ?, checks_done = ? WHERE id = ?'),
+    finish: db.prepare("UPDATE scans SET status = 'done', finished_at = ?, report_json = ?, error_code = NULL WHERE id = ?"),
+    fail: db.prepare("UPDATE scans SET status = 'failed', finished_at = ?, error_code = ? WHERE id = ?"),
+    cached: db.prepare(
+      `SELECT * FROM scans WHERE url = ? AND created_at >= ? AND status IN ('queued','running','done')
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ),
+    failStale: db.prepare(
+      "UPDATE scans SET status = 'failed', error_code = 'restarted', finished_at = ? WHERE status IN ('queued','running')",
+    ),
+    depth: db.prepare("SELECT count(*) AS c FROM scans WHERE status = 'queued'"),
+
+    addLink: db.prepare('INSERT INTO report_links (token_hash, scan_id, expires_at) VALUES (?, ?, ?)'),
+    linkScan: db.prepare(
+      `SELECT s.* FROM report_links l JOIN scans s ON s.id = l.scan_id
+       WHERE l.token_hash = ? AND l.expires_at > ?`,
+    ),
+    deleteScan: db.prepare('DELETE FROM scans WHERE id = ?'),
+
+    addEmail: db.prepare(
+      'INSERT INTO email_requests (id, scan_id, email, email_hash, created_at) VALUES (@id, @scanId, @email, @emailHash, @createdAt)',
+    ),
+    emailSent: db.prepare("UPDATE email_requests SET status = 'sent', email = '' WHERE id = ?"),
+    emailFailed: db.prepare("UPDATE email_requests SET status = 'failed', email = '' WHERE id = ?"),
+    emailAttempt: db.prepare('UPDATE email_requests SET attempts = attempts + 1 WHERE id = ? RETURNING attempts'),
+    pendingEmails: db.prepare(
+      `SELECT id, scan_id AS scanId, email, email_hash AS emailHash, attempts, created_at AS createdAt
+       FROM email_requests WHERE status = 'pending' ORDER BY created_at, rowid`,
+    ),
+
+    addLead: db.prepare(
+      `INSERT INTO leads (id, scan_id, finding_id, name, email, email_hash, note, scan_url, scan_score,
+                          finding_title, finding_severity, status, created_at)
+       VALUES (@id, @scanId, @findingId, @name, @email, @emailHash, @note, @scanUrl, @scanScore,
+               @findingTitle, @findingSeverity, @status, @createdAt)`,
+    ),
+    leadForwarded: db.prepare("UPDATE leads SET status = 'forwarded' WHERE id = ?"),
+    pendingLeads: db.prepare(
+      `SELECT id, scan_id AS scanId, finding_id AS findingId, name, email, email_hash AS emailHash, note,
+              scan_url AS scanUrl, scan_score AS scanScore, finding_title AS findingTitle,
+              finding_severity AS findingSeverity, status, created_at AS createdAt
+       FROM leads WHERE status = 'pending' ORDER BY created_at, rowid`,
+    ),
+
+    addHit: db.prepare('INSERT INTO limits (key, ts) VALUES (?, ?)'),
+    countHits: db.prepare('SELECT count(*) AS c FROM limits WHERE key = ? AND ts > ?'),
+    purgeHits: db.prepare('DELETE FROM limits WHERE ts < ?'),
+
+    getMeta: db.prepare('SELECT v FROM meta WHERE k = ?'),
+    setMeta: db.prepare('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v'),
+
+    oldScans: db.prepare('SELECT count(*) AS c FROM scans WHERE created_at < ?'),
+    oldLinks: db.prepare('SELECT count(*) AS c FROM report_links WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)'),
+    oldEmails: db.prepare('SELECT count(*) AS c FROM email_requests WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)'),
+    deleteOld: db.prepare('DELETE FROM scans WHERE created_at < ?'),
+    delEmailsByHash: db.prepare('DELETE FROM email_requests WHERE email_hash = ?'),
+    delLeadsByHash: db.prepare('DELETE FROM leads WHERE email_hash = ?'),
+  };
+
+  const getScan = (id: string): ScanRow | undefined => {
+    const r = q.getScan.get(id) as ScanDbRow | undefined;
+    return r ? toScanRow(r) : undefined;
+  };
+
+  return {
+    createScan(s) {
+      q.createScan.run({ ...s, createdAt: iso() });
+    },
+    getScan,
+    setScanRunning(id) {
+      q.setRunning.run(iso(), id);
+    },
+    setScanProgress(id, p) {
+      q.setProgress.run(p.stage, p.checksDone, id);
+    },
+    finishScan(id, report) {
+      q.finish.run(iso(), JSON.stringify(report), id);
+    },
+    failScan(id, code) {
+      q.fail.run(iso(), code, id);
+    },
+    findCachedScan(url, sinceIso) {
+      const r = q.cached.get(url, sinceIso) as ScanDbRow | undefined;
+      return r ? toScanRow(r) : undefined;
+    },
+    failStaleRunning() {
+      return q.failStale.run(iso()).changes;
+    },
+    queueDepth() {
+      return (q.depth.get() as { c: number }).c;
+    },
+
+    createReportLink(l) {
+      q.addLink.run(l.tokenHash, l.scanId, l.expiresAt);
+    },
+    getReportByToken(token) {
+      const r = q.linkScan.get(hashToken(token), iso()) as ScanDbRow | undefined;
+      if (!r) return undefined;
+      const scan = toScanRow(r);
+      if (scan.status !== 'done' || !scan.report) return undefined;
+      return { scan, report: scan.report };
+    },
+    deleteByToken(token) {
+      const r = q.linkScan.get(hashToken(token), iso()) as ScanDbRow | undefined;
+      if (!r) return false;
+      return q.deleteScan.run(r.id).changes > 0;
+    },
+
+    addEmailRequest(r) {
+      q.addEmail.run({ ...r, createdAt: iso() });
+    },
+    markEmailSent(id) {
+      q.emailSent.run(id);
+    },
+    recordEmailAttempt(id) {
+      const r = q.emailAttempt.get(id) as { attempts: number } | undefined;
+      return r?.attempts ?? 0;
+    },
+    markEmailFailed(id) {
+      q.emailFailed.run(id);
+    },
+    pendingEmails() {
+      return q.pendingEmails.all() as EmailRow[];
+    },
+
+    addLead(l) {
+      q.addLead.run({ ...l, note: l.note ?? null, createdAt: iso() });
+    },
+    markLeadForwarded(id) {
+      q.leadForwarded.run(id);
+    },
+    pendingLeads() {
+      return (q.pendingLeads.all() as (Omit<LeadRow, 'note'> & { note: string | null })[]).map(({ note, ...rest }) =>
+        note === null ? rest : { ...rest, note },
+      );
+    },
+
+    hit(key, windowSec) {
+      const t = now().getTime();
+      q.addHit.run(key, t);
+      return (q.countHits.get(key, t - windowSec * 1000) as { c: number }).c;
+    },
+    purgeHits(olderThanIso) {
+      q.purgeHits.run(new Date(olderThanIso).getTime());
+    },
+
+    getMeta(k) {
+      return (q.getMeta.get(k) as { v: string } | undefined)?.v;
+    },
+    setMeta(k, v) {
+      q.setMeta.run(k, v);
+    },
+
+    expire(nowIso, retentionDays) {
+      const cutoff = new Date(new Date(nowIso).getTime() - retentionDays * DAY_MS).toISOString();
+      return db.transaction(() => {
+        const out = {
+          scans: (q.oldScans.get(cutoff) as { c: number }).c,
+          links: (q.oldLinks.get(cutoff) as { c: number }).c,
+          emails: (q.oldEmails.get(cutoff) as { c: number }).c,
+        };
+        q.deleteOld.run(cutoff); // links and email rows go with their scan (ON DELETE CASCADE)
+        return out;
+      })();
+    },
+    deleteByEmailHash(h) {
+      return db.transaction(() => ({
+        emails: q.delEmailsByHash.run(h).changes,
+        leads: q.delLeadsByHash.run(h).changes,
+      }))();
+    },
+    async backupTo(file) {
+      await db.backup(file);
+    },
+  };
+}
