@@ -1,5 +1,4 @@
-import { ConfigError } from './config.js';
-import { createRuntime, MissingSecretError } from './runtime.js';
+import { createRuntime, describeStartupFailure } from './runtime.js';
 
 // Thin production entry point: all wiring is in runtime.ts so tests can drive it.
 const SHUTDOWN_LIMIT_MS = 30_000;
@@ -10,10 +9,8 @@ async function main(): Promise<void> {
     runtime = await createRuntime(process.env);
     await runtime.start();
   } catch (e) {
-    // Fixed text: only variable names are ever printed, never values or error messages.
-    if (e instanceof MissingSecretError) process.stderr.write(`${e.message}\n`);
-    else if (e instanceof ConfigError) process.stderr.write(`${e.message}\n`);
-    else process.stderr.write('Failed to start\n');
+    // Fixed text: variable names, or the error's name and code; never values or error messages.
+    process.stderr.write(`${describeStartupFailure(e)}\n`);
     process.exit(1);
   }
 

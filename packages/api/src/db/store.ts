@@ -89,7 +89,12 @@ export interface Store {
   setMeta(k: string, v: string): void;
 
   expire(nowIso: string, retentionDays: number): { scans: number; links: number; emails: number };
-  deleteByEmailHash(h: string): { emails: number; leads: number };
+  /**
+   * Delete on request, in one transaction: the scans this address's requests point at (their report
+   * links and all requests on them go with them) and the address's leads. A scan shared by two
+   * requesters is deleted for both. Counts are of rows found for the hash.
+   */
+  deleteByEmailHash(h: string): { scans: number; emailRequests: number; leads: number };
   backupTo(file: string): Promise<void>;
   /** Closes the database. The store is unusable afterwards. */
   close(): void;
@@ -226,6 +231,9 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
     oldLinks: db.prepare('SELECT count(*) AS c FROM report_links WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)'),
     oldEmails: db.prepare('SELECT count(*) AS c FROM email_requests WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)'),
     deleteOld: db.prepare('DELETE FROM scans WHERE created_at < ?'),
+    scanIdsByHash: db.prepare('SELECT DISTINCT scan_id AS id FROM email_requests WHERE email_hash = ?'),
+    countEmailsByHash: db.prepare('SELECT count(*) AS c FROM email_requests WHERE email_hash = ?'),
+    delScan: db.prepare('DELETE FROM scans WHERE id = ?'),
     delEmailsByHash: db.prepare('DELETE FROM email_requests WHERE email_hash = ?'),
     delLeadsByHash: db.prepare('DELETE FROM leads WHERE email_hash = ?'),
   };
@@ -339,10 +347,15 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
       })();
     },
     deleteByEmailHash(h) {
-      return db.transaction(() => ({
-        emails: q.delEmailsByHash.run(h).changes,
-        leads: q.delLeadsByHash.run(h).changes,
-      }))();
+      return db.transaction(() => {
+        const emailRequests = (q.countEmailsByHash.get(h) as { c: number }).c;
+        const ids = (q.scanIdsByHash.all(h) as { id: string }[]).map((r) => r.id);
+        let scans = 0;
+        // Links and email requests go with their scan (ON DELETE CASCADE).
+        for (const id of ids) scans += q.delScan.run(id).changes;
+        q.delEmailsByHash.run(h); // none are left (they cascaded); kept so no row for the hash can survive
+        return { scans, emailRequests, leads: q.delLeadsByHash.run(h).changes };
+      })();
     },
     async backupTo(file) {
       await db.backup(file);

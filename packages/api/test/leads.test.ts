@@ -107,6 +107,21 @@ describe('POST /lead', () => {
     expect(h.leadSink.sent).toHaveLength(0);
   });
 
+  it('strips bidi and zero-width characters; a name made only of them is invalid', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    const invisible = '\u200B\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2060\u2061\u2066\u2069\uFEFF\u2028\u2029';
+    expect((await post(h, valid(id, { name: invisible }))).statusCode).toBe(400);
+    expect((await post(h, valid(id, { name: ` ${invisible} ` }))).statusCode).toBe(400);
+    expect(rows(h)).toHaveLength(0);
+    const ok = await post(h, valid(id, { name: `Ad\u202Ea${invisible}da`, note: `he\u200Bl\u2066lo${invisible}` }));
+    expect(ok.statusCode).toBe(201);
+    expect(rows(h)[0]).toMatchObject({ name: 'Adada', note: 'hello' });
+    // the length check runs after stripping: 100 visible characters plus invisible ones still pass
+    expect((await post(h, valid(id, { name: `${'n'.repeat(100)}${invisible}` }))).statusCode).toBe(201);
+    expect((await post(h, valid(id, { name: `${'n'.repeat(101)}${invisible}` }))).statusCode).toBe(400);
+  });
+
   it('accepts a 100-character name, a 1,000-character note, and ignores extra fields', async () => {
     const h = harness();
     const id = await doneScan(h);

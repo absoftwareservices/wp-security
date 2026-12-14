@@ -54,7 +54,7 @@ export function createMemoryMailer(): Mailer & { sent: MailMessage[]; failing: b
 }
 
 /** Plain text only: no HTML, no tracking, no links except the report and the explainer page. */
-export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: string }): { subject: string; text: string } {
+export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: string; retentionDays: number }): { subject: string; text: string } {
   const link = `${a.baseUrl.replace(/\/+$/, '')}/report/${a.token}`;
   const text = [
     'Hello,',
@@ -65,7 +65,7 @@ export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: 
     '',
     `What the audit does and does not look at: ${EXPLAINER_URL}`,
     '',
-    'The report link is private to you and stays available for 30 days after the scan, then it is deleted.',
+    `The report link is private to you and stays available for ${a.retentionDays} days after the scan, then it is deleted.`,
     `To delete the report sooner, reply to this email (${a.mailFrom}) and ask us to delete it.`,
     '',
   ].join('\n');
@@ -114,7 +114,7 @@ export async function attemptEmail(deps: MailDeps, row: EmailRow): Promise<'sent
 
   const token = randomToken();
   store.createReportLink({ tokenHash: hashToken(token), scanId: scan.id, expiresAt: expiresAt.toISOString() });
-  const { subject, text } = buildReportEmail({ baseUrl: config.publicBaseUrl, token, mailFrom: config.mailFrom });
+  const { subject, text } = buildReportEmail({ baseUrl: config.publicBaseUrl, token, mailFrom: config.mailFrom, retentionDays: config.retentionDays });
   let result: 'sent' | 'failed';
   try {
     result = await mailer.send({ to: row.email, subject, text });

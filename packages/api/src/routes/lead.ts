@@ -13,6 +13,10 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_KEEP_NEWLINE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 
+// Bidi controls, zero-width characters and line/paragraph separators: invisible, so they could
+// make an empty-looking name or reorder displayed text.
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u2028\u2029]/g;
+
 const bad = { error: 'bad_request' };
 
 export function leadRoutes(app: FastifyInstance, deps: AppDeps): void {
@@ -35,8 +39,8 @@ export function leadRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (typeof website === 'string' && website.trim() !== '') return reply.code(201).send({ ok: true });
 
     // 3. Field validation.
-    const cleanName = name.replace(CONTROL, '').trim();
-    const cleanNote = typeof note === 'string' ? note.replace(CONTROL_KEEP_NEWLINE, '').trim() : '';
+    const cleanName = name.replace(CONTROL, '').replace(INVISIBLE, '').trim();
+    const cleanNote = typeof note === 'string' ? note.replace(CONTROL_KEEP_NEWLINE, '').replace(INVISIBLE, '').trim() : '';
     const address = parseEmail(email);
     if (cleanName.length < 1 || cleanName.length > MAX_NAME || cleanNote.length > MAX_NOTE || address === undefined) {
       return reply.code(400).send(bad);

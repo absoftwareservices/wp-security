@@ -8,6 +8,7 @@ import { emailHash } from './security/hash.js';
 /**
  * Operator's delete-on-request path. Reads the same environment variables as the service
  * (HASH_SECRET, DATA_DIR, plus the other required ones that loadConfig validates).
+ * Deletes the scans (and their report links) that address asked for, its email requests and its leads.
  * Prints only counts, never the address. Returns the exit code.
  */
 export async function runDeleteEmail(argv: string[], env: Record<string, string | undefined>, print: (line: string) => void): Promise<number> {
@@ -31,7 +32,7 @@ export async function runDeleteEmail(argv: string[], env: Record<string, string 
   const store = openStore(file);
   try {
     const r = store.deleteByEmailHash(emailHash(config.secrets.hashSecret, address));
-    print(`deleted: emails: ${r.emails}, leads: ${r.leads}`);
+    print(`deleted: scans: ${r.scans}, email requests: ${r.emailRequests}, leads: ${r.leads}`);
     return 0;
   } finally {
     store.close();

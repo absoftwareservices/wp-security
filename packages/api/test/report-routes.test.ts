@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderHtml } from '@absoftware/wp-audit-core';
 import { finding, makeReport } from './report-fixture.js';
 import { makeHarness } from './helpers.js';
+import { emailHash } from '../src/security/hash.js';
 
 type H = ReturnType<typeof makeHarness>;
 
@@ -167,6 +168,29 @@ describe('report routes', () => {
     expect(again.json()).toEqual({ error: 'not_found' });
   });
 
+  it('delete on request (by address) removes the scan, its link, request and lead; an unrelated scan stays', async () => {
+    const h = makeHarness();
+    const { id, token } = await withLink(h); // x@example.org
+    const other = await h.app.inject({ method: 'POST', url: '/scan', payload: { url: 'other.example.net', consent: true, botToken: 't' } });
+    const otherId = other.json().id as string;
+    await h.queue.onIdle();
+    await new Promise((r) => setTimeout(r, 0));
+    await ask(h, otherId, 'y@example.org');
+    const otherToken = tokenFrom(h.mailer.sent[1]!.text);
+    const lead = { findingId: 'f', name: 'n', email: 'e', scanUrl: 'u', scanScore: null, findingTitle: 't', findingSeverity: 'info', status: 'pending' as const };
+    h.store.addLead({ ...lead, id: 'l-x', scanId: id, emailHash: emailHash(h.config.secrets.hashSecret, 'x@example.org') });
+    h.store.addLead({ ...lead, id: 'l-y', scanId: otherId, emailHash: emailHash(h.config.secrets.hashSecret, 'y@example.org') });
+
+    const r = h.store.deleteByEmailHash(emailHash(h.config.secrets.hashSecret, 'x@example.org'));
+    expect(r).toEqual({ scans: 1, emailRequests: 1, leads: 1 });
+    expect((await h.app.inject({ method: 'GET', url: `/report/${token}` })).statusCode).toBe(404);
+    expect((await h.app.inject({ method: 'GET', url: `/report/${otherToken}` })).statusCode).toBe(200);
+    expect(h.store.getScan(id)).toBeUndefined();
+    expect(h.store.getScan(otherId)).toBeDefined();
+    expect(h.store.pendingLeads().map((l) => l.id)).toEqual(['l-y']);
+    expect(h.store.deleteByEmailHash(emailHash(h.config.secrets.hashSecret, 'x@example.org'))).toEqual({ scans: 0, emailRequests: 0, leads: 0 });
+  });
+
   it('DELETE still works after the link expired, and 404s for an unknown token', async () => {
     const h = makeHarness();
     const { token } = await withLink(h);
@@ -190,6 +214,7 @@ describe('report routes', () => {
     expect(html.headers['content-type']).toMatch(/^text\/html/);
     const csp = String(html.headers['content-security-policy']);
     expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toMatch(/script-src|https?:/);
     const del = await h.app.inject({ method: 'DELETE', url: `/report/${token}` });
     for (const [k, v] of Object.entries(HEADERS)) expect(del.headers[k]).toBe(v);

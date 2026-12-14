@@ -54,11 +54,24 @@ describe('createMemoryMailer', () => {
 
 describe('buildReportEmail', () => {
   it('names the report link, the explainer and the delete address, and avoids banned words', () => {
-    const m = buildReportEmail({ baseUrl: 'https://audit.example.com/', token: 'TOK', mailFrom: 'reports@example.com' });
+    const m = buildReportEmail({ baseUrl: 'https://audit.example.com/', token: 'TOK', mailFrom: 'reports@example.com', retentionDays: 30 });
     expect(m.text).toContain('https://audit.example.com/report/TOK');
     expect(m.text).toContain('reports@example.com');
     expect(m.text).not.toMatch(/<[a-z]/i);
     expect(`${m.subject}\n${m.text}`).not.toMatch(/secure|safe|hacked|verified/i);
+  });
+});
+
+describe('retention in the email text', () => {
+  it('states the configured number of days, not a fixed 30', async () => {
+    expect(buildReportEmail({ baseUrl: 'https://a.example.com', token: 'T', mailFrom: 'r@example.com', retentionDays: 14 }).text).toContain('stays available for 14 days after the scan');
+    const h = makeHarness({ env: { RETENTION_DAYS: '7' } });
+    const res = await h.app.inject({ method: 'POST', url: '/scan', payload: { url: 'example.com', consent: true, botToken: 't' } });
+    await h.queue.onIdle();
+    await new Promise((r) => setTimeout(r, 0));
+    await h.app.inject({ method: 'POST', url: `/scan/${res.json().id}/email`, payload: { email: 'a@example.org' } });
+    expect(h.mailer.sent[0]!.text).toContain('7 days after the scan');
+    expect(h.mailer.sent[0]!.text).not.toContain('30 days');
   });
 });
 

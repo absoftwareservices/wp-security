@@ -87,6 +87,30 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...valid, LEAD_WEBHOOK_TOKEN: 'tok-123' }).secrets.leadWebhookToken).toBe('tok-123');
   });
 
+  it('DENY_DOMAINS entries get the target parser\'s host normalisation; an invalid entry names only the variable', () => {
+    const c = loadConfig({ ...valid, DENY_DOMAINS: 'Bücher.de, www.Evil.COM., .dotted.org, xn--bcher-kva.de' });
+    expect(c.denyDomains).toEqual(['xn--bcher-kva.de', 'evil.com', 'dotted.org', 'xn--bcher-kva.de']);
+    for (const badEntry of ['not a host', 'a/b.com', 'http://x.com/path', '*.wild.com', 'bad host.com']) {
+      let err: unknown;
+      try {
+        loadConfig({ ...valid, DENY_DOMAINS: `fine.com,${badEntry}` });
+      } catch (e) {
+        err = e;
+      }
+      expect(err, badEntry).toBeInstanceOf(ConfigError);
+      expect((err as Error).message).toBe('Invalid configuration: DENY_DOMAINS');
+    }
+  });
+
+  it('PUBLIC_BASE_URL must be https unless the host is localhost, 127.0.0.1 or [::1]', () => {
+    for (const u of ['http://audit.example.com', 'http://localhost.evil.com', 'ftp://audit.example.com']) {
+      expect(() => loadConfig({ ...valid, PUBLIC_BASE_URL: u }), u).toThrow('Invalid configuration: PUBLIC_BASE_URL');
+    }
+    for (const u of ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080', 'https://audit.example.com']) {
+      expect(loadConfig({ ...valid, PUBLIC_BASE_URL: u }).publicBaseUrl, u).toBeDefined();
+    }
+  });
+
   it('accepts http on localhost', () => {
     expect(
       loadConfig({ ...valid, WEBSITE_ORIGIN: 'http://localhost:4321' }).websiteOrigin,

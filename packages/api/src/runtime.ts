@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { TOOL_VERSION, type createFetcher, type runAudit } from '@absoftware/wp-audit-core';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app.js';
-import { loadConfig, type Config } from './config.js';
+import { ConfigError, loadConfig, type Config } from './config.js';
 import { openStore, type Store } from './db/store.js';
 import { createLogEventSink } from './events.js';
 import { createAlerter, createProductionJobs, createScheduler, type Scheduler, type SetTimer } from './jobs/scheduler.js';
@@ -22,6 +22,17 @@ export class MissingSecretError extends Error {
     super(`Missing required environment variable: ${variable}`);
     this.name = 'MissingSecretError';
   }
+}
+
+/**
+ * The one line printed when start-up fails. Fixed text only: a variable name for a configuration
+ * problem, otherwise the error's name and code (never its message, which can carry values or paths).
+ */
+export function describeStartupFailure(e: unknown): string {
+  if (e instanceof MissingSecretError || e instanceof ConfigError) return e.message;
+  const safe = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(v) ? v : 'unknown');
+  const o = typeof e === 'object' && e !== null ? (e as { name?: unknown; code?: unknown }) : {};
+  return `Failed to start (${safe(o.name)}, ${safe(o.code)})`;
 }
 
 /**

@@ -36,4 +36,26 @@ describe('createLogger', () => {
     expect(out.level).toBe('error');
     expect(out.event).toBe('real');
   });
+
+  it('redacts keys containing auth, pass, session, cookie, token, secret or key, at any depth', () => {
+    const lines: string[] = [];
+    const log = createLogger({ sink: (l) => lines.push(l) });
+    log.info('evt', {
+      userAuth: 'a1',
+      Passphrase: 'a2',
+      sessionId: 'a3',
+      Set_Cookie: 'a4',
+      csrfToken: 'a5',
+      clientSecret: 'a6',
+      apiKEY: 'a7',
+      nested: { inner: { Authorization: 'a8', fine: 'visible' }, list: [{ password: 'a9' }, { ok: 1 }] },
+      route: '/x',
+    });
+    const text = lines[0]!;
+    for (const v of ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9']) expect(text, v).not.toContain(`"${v}"`);
+    const out = JSON.parse(text);
+    expect(out.nested.inner.fine).toBe('visible');
+    expect(out.nested.list[1]).toEqual({ ok: 1 });
+    expect(out.route).toBe('/x');
+  });
 });

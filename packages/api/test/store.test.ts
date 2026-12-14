@@ -311,18 +311,53 @@ describe('retention', () => {
     expect(raw.prepare('SELECT count(*) c FROM report_links').get()).toEqual({ c: 1 });
   });
 
-  it('deleteByEmailHash removes email rows and leads for that hash only', () => {
-    const s = fresh();
-    scan(s, 'a');
+  it('deleteByEmailHash removes the requester\'s scans (with links and requests) and leads, and nothing else', () => {
+    const { s, raw } = withRaw();
+    const count = (t: string) => (raw.prepare(`SELECT count(*) c FROM ${t}`).get() as { c: number }).c;
+    for (const id of ['a', 'b']) {
+      scan(s, id, `https://${id}.test/`, id);
+      s.finishScan(id, report);
+    }
+    const tokenA = randomToken();
+    const tokenB = randomToken();
+    s.createReportLink({ tokenHash: hashToken(tokenA), scanId: 'a', expiresAt: iso(new Date(clock.getTime() + DAY)) });
+    s.createReportLink({ tokenHash: hashToken(tokenB), scanId: 'b', expiresAt: iso(new Date(clock.getTime() + DAY)) });
     s.addEmailRequest({ id: 'e1', scanId: 'a', email: 'x@example.com', emailHash: 'H1' });
-    s.addEmailRequest({ id: 'e2', scanId: 'a', email: 'y@example.com', emailHash: 'H2' });
-    const base = { scanId: 'a', findingId: 'f', name: 'n', email: 'e', scanUrl: 'u', scanScore: null, findingTitle: 't', findingSeverity: 'info', status: 'pending' as const };
-    s.addLead({ ...base, id: 'l1', emailHash: 'H1' });
-    s.addLead({ ...base, id: 'l2', emailHash: 'H2' });
-    expect(s.deleteByEmailHash('H1')).toEqual({ emails: 1, leads: 1 });
+    s.addEmailRequest({ id: 'e2', scanId: 'b', email: 'y@example.com', emailHash: 'H2' });
+    const base = { findingId: 'f', name: 'n', email: 'e', scanUrl: 'u', scanScore: null, findingTitle: 't', findingSeverity: 'info', status: 'pending' as const };
+    s.addLead({ ...base, id: 'l1', scanId: 'a', emailHash: 'H1' });
+    s.addLead({ ...base, id: 'l2', scanId: 'b', emailHash: 'H2' });
+
+    expect(s.deleteByEmailHash('H1')).toEqual({ scans: 1, emailRequests: 1, leads: 1 });
+    expect(s.getScan('a')).toBeUndefined();
+    expect(s.getReportByToken(tokenA)).toBeUndefined(); // the link went with the scan
+    expect(s.getScan('b')?.status).toBe('done');
+    expect(s.getReportByToken(tokenB)?.scan.id).toBe('b');
     expect(s.pendingEmails().map((e) => e.id)).toEqual(['e2']);
     expect(s.pendingLeads().map((l) => l.id)).toEqual(['l2']);
-    expect(s.deleteByEmailHash('H1')).toEqual({ emails: 0, leads: 0 });
+    expect([count('scans'), count('report_links'), count('email_requests'), count('leads')]).toEqual([1, 1, 1, 1]);
+    expect(s.deleteByEmailHash('H1')).toEqual({ scans: 0, emailRequests: 0, leads: 0 });
+  });
+
+  it('deleteByEmailHash also covers a request whose address was already blanked (only the hash is left)', () => {
+    const s = fresh();
+    scan(s, 'a');
+    s.finishScan('a', report);
+    s.addEmailRequest({ id: 'e1', scanId: 'a', email: 'x@example.com', emailHash: 'H1' });
+    s.markEmailSent('e1');
+    expect(s.deleteByEmailHash('H1')).toEqual({ scans: 1, emailRequests: 1, leads: 0 });
+    expect(s.getScan('a')).toBeUndefined();
+  });
+
+  it('a scan shared by two requesters is deleted for both', () => {
+    const s = fresh();
+    scan(s, 'a');
+    s.finishScan('a', report);
+    s.addEmailRequest({ id: 'e1', scanId: 'a', email: 'x@example.com', emailHash: 'H1' });
+    s.addEmailRequest({ id: 'e2', scanId: 'a', email: 'y@example.com', emailHash: 'H2' });
+    expect(s.deleteByEmailHash('H1')).toEqual({ scans: 1, emailRequests: 1, leads: 0 });
+    expect(s.getScan('a')).toBeUndefined();
+    expect(s.pendingEmails()).toEqual([]); // H2's request went with the shared scan
   });
 });
 
