@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vitest';
+import { finding, makeReport } from './report-fixture.js';
+import { makeHarness } from './helpers.js';
+import { createMemoryLeadSink, createWebhookLeadSink, retryPendingLeads, toWebhookBody, type LeadPayload } from '../src/leads/sink.js';
+
+type H = ReturnType<typeof makeHarness>;
+
+const report = makeReport([finding('a', 'critical'), finding('b', 'warning')]);
+const harness = (o: Parameters<typeof makeHarness>[0] = {}) => makeHarness({ report, ...o });
+
+async function doneScan(h: H): Promise<string> {
+  const res = await h.app.inject({ method: 'POST', url: '/scan', payload: { url: 'example.com', consent: true, botToken: 't' } });
+  const id = res.json().id as string;
+  await h.queue.onIdle();
+  await new Promise((r) => setTimeout(r, 0));
+  return id;
+}
+const valid = (scanId: string, extra: object = {}) => ({ scanId, findingId: 'a', name: 'Ada Lovelace', email: 'Ada@Example.org', note: 'Please help', ...extra });
+const post = (h: H, payload: unknown, remoteAddress = '203.0.113.5') => h.app.inject({ method: 'POST', url: '/lead', payload: payload as object, remoteAddress });
+const rows = (h: H) => h.rawDb.prepare('SELECT * FROM leads').all() as Record<string, unknown>[];
+
+describe('POST /lead', () => {
+  it('stores, forwards once with the right payload, marks forwarded', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    const res = await post(h, valid(id));
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toEqual({ ok: true });
+    expect(h.leadSink.sent).toHaveLength(1);
+    const p = h.leadSink.sent[0]!;
+    expect(p).toMatchObject({
+      name: 'Ada Lovelace',
+      email: 'ada@example.org',
+      note: 'Please help',
+      scan: { id, url: 'https://example.com/', score: 72 },
+      finding: { id: 'a', title: 'Title a', severity: 'critical' },
+    });
+    expect(p.leadId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(Number.isNaN(Date.parse(p.submittedAt))).toBe(false);
+    expect(rows(h)).toHaveLength(1);
+    expect(rows(h)[0]).toMatchObject({ status: 'forwarded', email_hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+
+  it('a failed forward leaves it pending, still 201; retryPendingLeads forwards it once', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    expect((await post(h, valid(id))).statusCode).toBe(201);
+    expect(rows(h)[0]).toMatchObject({ status: 'pending' });
+    sink.fail = false;
+    expect(await retryPendingLeads(h.store, sink)).toBe(1);
+    expect(rows(h)[0]).toMatchObject({ status: 'forwarded' });
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({ email: 'ada@example.org', scan: { url: 'https://example.com/', score: 72 }, finding: { id: 'a', title: 'Title a', severity: 'critical' } });
+    expect(await retryPendingLeads(h.store, sink)).toBe(0);
+  });
+
+  it('a throwing sink leaves it pending and still 201', async () => {
+    const h = harness({ leadSink: { forward: async () => { throw new Error('boom'); } } as never });
+    const id = await doneScan(h);
+    expect((await post(h, valid(id))).statusCode).toBe(201);
+    expect(rows(h)[0]).toMatchObject({ status: 'pending' });
+  });
+
+  it('overlapping retry runs forward a lead only once', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    await post(h, valid(id));
+    let calls = 0;
+    const slow = { forward: async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return true; } };
+    const [a, b] = await Promise.all([retryPendingLeads(h.store, slow), retryPendingLeads(h.store, slow)]);
+    expect(calls).toBe(1);
+    expect(a + b).toBe(1);
+  });
+
+  it('rejects bad input with 400 and stores nothing', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    h.store.createScan({ id: 'u'.repeat(22), url: 'https://x.example/', hostKey: 'x.example', ipHash: 'h', toolVersion: 't', status: 'queued' });
+    const cases: unknown[] = [
+      valid(id, { findingId: 'zzz' }),
+      valid('Z'.repeat(22)),
+      valid('u'.repeat(22)),
+      valid(id, { email: 'not-an-email' }),
+      valid(id, { email: `${'a'.repeat(250)}@example.org` }),
+      valid(id, { name: 'n'.repeat(101) }),
+      valid(id, { name: '  \u0000 ' }),
+      valid(id, { name: '   ' }),
+      valid(id, { note: 'n'.repeat(1001) }),
+      valid(id, { name: 5 }),
+      valid(id, { note: 5 }),
+      valid(id, { website: 5 }),
+      { scanId: id, findingId: 'a', name: 'x' },
+      { scanId: id, name: 'x', email: 'a@example.org' },
+      'garbage',
+      [],
+    ];
+    for (const c of cases) {
+      const res = await post(h, c);
+      expect(res.statusCode, JSON.stringify(c)).toBe(400);
+      expect(res.json()).toEqual({ error: 'bad_request' });
+    }
+    expect(rows(h)).toHaveLength(0);
+    expect(h.leadSink.sent).toHaveLength(0);
+  });
+
+  it('accepts a 100-character name, a 1,000-character note, and ignores extra fields', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    const res = await post(h, valid(id, { name: 'n'.repeat(100), note: 'm'.repeat(1000), extra: 'ignored' }));
+    expect(res.statusCode).toBe(201);
+    expect(rows(h)).toHaveLength(1);
+  });
+
+  it('honeypot returns 201 and stores and sends nothing, even before any lookup', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    for (const scanId of [id, 'Z'.repeat(22)]) {
+      const res = await post(h, valid(scanId, { website: 'http://spam.example' }));
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toEqual({ ok: true });
+    }
+    expect(rows(h)).toHaveLength(0);
+    expect(h.leadSink.sent).toHaveLength(0);
+    expect((await post(h, 'garbage')).statusCode).toBe(400);
+  });
+
+  it('strips control characters; markup is stored as data and escaped in webhook text', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    const name = '<img src=x onerror=alert(1)>';
+    const res = await post(h, valid(id, { name: `\u0000${name}\u0007`, note: 'line1\u0000\nline2\r\n\u001bend' }));
+    expect(res.statusCode).toBe(201);
+    const row = rows(h)[0]!;
+    expect(row.name).toBe(name);
+    expect(row.note).toBe('line1\nline2\nend');
+    // eslint-disable-next-line no-control-regex
+    expect(`${row.name}${row.note}`).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
+    const body = toWebhookBody(h.leadSink.sent[0]!);
+    expect(body.lead.name).toBe(name);
+    expect(body.text).not.toMatch(/[<>]/);
+    expect(body.text).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(body.text).not.toContain('&amp;lt;');
+  });
+
+  it('refuses the 6th lead from one IP in an hour with 429 and Retry-After', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    for (let i = 0; i < 5; i++) expect((await post(h, valid(id))).statusCode).toBe(201);
+    const res = await post(h, valid(id));
+    expect(res.statusCode).toBe(429);
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    expect(rows(h)).toHaveLength(5);
+    expect((await post(h, valid(id), '203.0.113.9')).statusCode).toBe(201);
+  });
+
+  it('invalid requests do not use up the limit', async () => {
+    const h = harness();
+    const id = await doneScan(h);
+    for (let i = 0; i < 10; i++) await post(h, valid(id, { findingId: 'nope' }));
+    expect((await post(h, valid(id))).statusCode).toBe(201);
+  });
+
+  it('no log line contains the address, name or note', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    const h = harness({ leadSink: sink });
+    const id = await doneScan(h);
+    await post(h, valid(id));
+    await post(h, valid(id, { email: 'bad' }));
+    await retryPendingLeads(h.store, sink);
+    const logs = h.lines.join('\n');
+    for (const s of ['ada@example.org', 'Ada Lovelace', 'Please help']) expect(logs.toLowerCase()).not.toContain(s.toLowerCase());
+  });
+});
+
+const payload: LeadPayload = {
+  leadId: 'L1',
+  submittedAt: '2026-12-13T10:00:00.000Z',
+  name: 'A & <B>',
+  email: 'a@example.org',
+  note: 'hi',
+  scan: { id: 'S1', url: 'https://example.com/', score: 72 },
+  finding: { id: 'a', title: 'Title <a>', severity: 'critical' },
+};
+
+describe('createWebhookLeadSink', () => {
+  const ok = () => new Response('ok', { status: 200 });
+
+  it('posts JSON { text, lead } with the token header, timeout, no redirects, no credentials', async () => {
+    let seen: { url: string; init: RequestInit } | undefined;
+    const sink = createWebhookLeadSink({ url: 'https://hooks.example.com/api/inbound/lead', token: 'sekret-token' }, (async (url: string, init: RequestInit) => {
+      seen = { url, init };
+      return ok();
+    }) as never);
+    expect(await sink.forward(payload)).toBe(true);
+    expect(seen!.url).toBe('https://hooks.example.com/api/inbound/lead');
+    expect(seen!.init.method).toBe('POST');
+    const headers = seen!.init.headers as Record<string, string>;
+    expect(headers['x-inbound-token'] ?? headers['X-Inbound-Token']).toBe('sekret-token');
+    expect(headers['content-type'] ?? headers['Content-Type']).toBe('application/json');
+    expect(seen!.init.redirect).toBe('error');
+    expect(seen!.init.credentials).toBe('omit');
+    expect(seen!.init.signal).toBeDefined();
+    const body = JSON.parse(seen!.init.body as string);
+    expect(body).toEqual(toWebhookBody(payload));
+    expect(body.lead).toEqual(payload);
+    expect(body.text).toBe(toWebhookBody(payload).text);
+    expect(body.text).not.toMatch(/[<>]/);
+    expect(body.text).toContain('&amp;');
+    expect(JSON.stringify(body)).not.toContain('sekret-token');
+  });
+
+  it('sends no token header when none is configured', async () => {
+    let init: RequestInit | undefined;
+    const sink = createWebhookLeadSink({ url: 'https://hooks.example.com/x' }, (async (_u: string, i: RequestInit) => ((init = i), ok())) as never);
+    expect(await sink.forward(payload)).toBe(true);
+    expect(JSON.stringify(init!.headers).toLowerCase()).not.toContain('x-inbound-token');
+  });
+
+  it('returns false on a missing url, non-2xx, thrown error; never throws; token never leaks', async () => {
+    let called = 0;
+    const fetchFail = (async () => { called++; throw new Error('connect sekret-token'); }) as never;
+    expect(await createWebhookLeadSink({ url: undefined, token: 'sekret-token' }, fetchFail).forward(payload)).toBe(false);
+    expect(called).toBe(0);
+    expect(await createWebhookLeadSink({ url: 'https://h.example.com/x', token: 'sekret-token' }, fetchFail).forward(payload)).toBe(false);
+    const non2xx = (async () => new Response('no', { status: 500 })) as never;
+    expect(await createWebhookLeadSink({ url: 'https://h.example.com/x' }, non2xx).forward(payload)).toBe(false);
+    const redirect = (async () => new Response(null, { status: 302 })) as never;
+    expect(await createWebhookLeadSink({ url: 'https://h.example.com/x' }, redirect).forward(payload)).toBe(false);
+  });
+});

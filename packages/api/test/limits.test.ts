@@ -89,6 +89,24 @@ describe('scan limits', () => {
   });
 });
 
+describe('event limit', () => {
+  it('allows 60 per IP per hour, records only when allowed, has its own key space', () => {
+    const { limits, advance } = setup();
+    for (let i = 0; i < 60; i++) expect(limits.checkEvent({ ip: '6.6.6.6' })).toEqual({ ok: true });
+    const r = limits.checkEvent({ ip: '6.6.6.6' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe('ip_hourly');
+      expect(r.retryAfterSec).toBeGreaterThan(0);
+      expect(r.retryAfterSec).toBeLessThanOrEqual(3600);
+    }
+    expect(limits.checkLead({ ip: '6.6.6.6' })).toEqual({ ok: true });
+    expect(limits.checkEvent({ ip: '6.6.6.7' })).toEqual({ ok: true });
+    advance(HOUR + 1000);
+    expect(limits.checkEvent({ ip: '6.6.6.6' })).toEqual({ ok: true });
+  });
+});
+
 describe('charging and retry-after', () => {
   const hk = (store: ReturnType<typeof setup>['store'], prefix: string, v: string) =>
     store.hitsInWindow(keyedHash(secret, `${prefix}${v}`), 86_400);

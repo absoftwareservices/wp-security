@@ -7,6 +7,7 @@ export type LimitResult<R extends string = string> = { ok: true } | { ok: false;
 export type ScanLimitReason = 'ip_hourly' | 'ip_daily' | 'domain_hourly';
 export type EmailLimitReason = 'ip_hourly' | 'address_daily';
 export type LeadLimitReason = 'ip_hourly';
+export type EventLimitReason = 'ip_hourly';
 
 export type ParsedTarget = { ok: true; url: string; hostKey: string } | { ok: false };
 
@@ -14,6 +15,7 @@ export interface Limits {
   checkScanRequest(args: { ip: string; hostKey: string }): LimitResult<ScanLimitReason>;
   checkEmailRequest(args: { ip: string; emailHash: string }): LimitResult<EmailLimitReason>;
   checkLead(args: { ip: string }): LimitResult<LeadLimitReason>;
+  checkEvent(args: { ip: string }): LimitResult<EventLimitReason>;
   parseTarget(input: unknown): ParsedTarget;
 }
 
@@ -70,6 +72,9 @@ export function createLimits(
     },
     checkLead({ ip }) {
       return run<LeadLimitReason>([{ reason: 'ip_hourly', key: h('lead:ip:', ip), max: 5, windowSec: HOUR }]);
+    },
+    checkEvent({ ip }) {
+      return run<EventLimitReason>([{ reason: 'ip_hourly', key: h('event:ip:', ip), max: 60, windowSec: HOUR }]);
     },
     parseTarget(input) {
       try {

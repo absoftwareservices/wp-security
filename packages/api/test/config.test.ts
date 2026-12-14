@@ -68,6 +68,25 @@ describe('loadConfig', () => {
     expect(c.secrets.wordfenceApiKey).toBeUndefined();
   });
 
+  it('lead webhook must be https outside localhost, and the token is an optional secret', () => {
+    for (const u of ['http://hooks.example.com/x', 'http://localhost.evil.com/x', 'ftp://hooks.example.com/x']) {
+      let err: unknown;
+      try {
+        loadConfig({ ...valid, LEAD_WEBHOOK_URL: u });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as Error).message).toContain('LEAD_WEBHOOK_URL');
+      expect((err as Error).message).not.toContain('hooks.example.com');
+    }
+    for (const u of ['http://localhost:8787/x', 'http://127.0.0.1/x', 'http://[::1]:9/x', 'https://hooks.example.com/x']) {
+      expect(loadConfig({ ...valid, LEAD_WEBHOOK_URL: u }).leadWebhookUrl).toBe(new URL(u).href);
+    }
+    expect(loadConfig(valid).secrets.leadWebhookToken).toBeUndefined();
+    expect(loadConfig({ ...valid, LEAD_WEBHOOK_TOKEN: 'tok-123' }).secrets.leadWebhookToken).toBe('tok-123');
+  });
+
   it('accepts http on localhost', () => {
     expect(
       loadConfig({ ...valid, WEBSITE_ORIGIN: 'http://localhost:4321' }).websiteOrigin,

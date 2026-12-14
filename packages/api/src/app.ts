@@ -13,6 +13,9 @@ import type { BotCheck } from './security/botcheck.js';
 import type { Limits } from './security/limits.js';
 import type { Mailer } from './mail/mailer.js';
 import { reportRoutes } from './routes/report.js';
+import type { LeadSink } from './leads/sink.js';
+import { leadRoutes } from './routes/lead.js';
+import { eventRoutes } from './routes/event.js';
 
 export interface AppDeps {
   config: Config;
@@ -25,6 +28,7 @@ export interface AppDeps {
   events: EventSink;
   vulnHolder: SnapshotHolder;
   mailer: Mailer;
+  leadSink: LeadSink;
   /** Tests only: the clock the health check uses. */
   now?: () => Date;
 }
@@ -80,5 +84,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   vulnIndexRoutes(app, { enabled: config.publicVulnIndex, holder: deps.vulnHolder });
   scanRoutes(app, deps.scanService);
   reportRoutes(app, deps);
+  leadRoutes(app, deps);
+  eventRoutes(app, deps);
   return app;
 }

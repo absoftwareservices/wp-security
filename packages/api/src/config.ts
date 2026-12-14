@@ -30,12 +30,19 @@ export interface Config {
     pagespeedApiKey?: string;
     turnstileSecret?: string;
     resendApiKey?: string;
+    leadWebhookToken?: string;
   };
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 const httpUrl = z.url({ protocol: /^https?$/ });
+
+// A lead carries a person's details: plain http is allowed only for a local test receiver.
+const httpsOrLocalUrl = httpUrl.refine((v) => {
+  const u = new URL(v);
+  return u.protocol === 'https:' || LOCAL_HOSTS.has(u.hostname);
+});
 
 const origin = z
   .string()
@@ -113,7 +120,7 @@ export function loadConfig(env: Env): Config {
     },
   };
 
-  const leadWebhookUrl = optional('LEAD_WEBHOOK_URL', httpUrl);
+  const leadWebhookUrl = optional('LEAD_WEBHOOK_URL', httpsOrLocalUrl);
   if (leadWebhookUrl !== undefined) config.leadWebhookUrl = leadWebhookUrl;
   const alertWebhookUrl = optional('ALERT_WEBHOOK_URL', httpUrl);
   if (alertWebhookUrl !== undefined) config.alertWebhookUrl = alertWebhookUrl;
@@ -123,6 +130,7 @@ export function loadConfig(env: Env): Config {
     ['pagespeedApiKey', 'PAGESPEED_API_KEY'],
     ['turnstileSecret', 'TURNSTILE_SECRET'],
     ['resendApiKey', 'RESEND_API_KEY'],
+    ['leadWebhookToken', 'LEAD_WEBHOOK_TOKEN'],
   ] as const;
   for (const [field, name] of secretVars) {
     const v = optional(name, z.string().min(1));
