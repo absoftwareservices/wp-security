@@ -19,3 +19,11 @@ export function hashToken(token: string): string {
 export function keyedHash(secret: string, value: string): string {
   return createHmac('sha256', secret).update(value).digest('hex');
 }
+
+/**
+ * The one keyed hash of an email address, used by the report-email route, the lead route and
+ * the delete-on-request script, so the key shape cannot drift between them.
+ */
+export function emailHash(secret: string, address: string): string {
+  return keyedHash(secret, `email:${address.trim().toLowerCase()}`);
+}

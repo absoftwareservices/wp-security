@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { renderHtml } from '@absoftware/wp-audit-core';
 import type { AppDeps } from '../app.js';
-import { keyedHash, randomId } from '../security/hash.js';
+import { emailHash as hashEmail, randomId } from '../security/hash.js';
 import { attemptEmail } from '../mail/mailer.js';
 
 const SCAN_ID_SHAPE = /^[A-Za-z0-9_-]{22}$/;
@@ -47,7 +47,7 @@ export function reportRoutes(app: FastifyInstance, deps: AppDeps): void {
     const scan = SCAN_ID_SHAPE.test(id) ? store.getScan(id) : undefined;
     if (!scan || scan.status !== 'done' || !scan.report) return reply.code(404).send({ error: 'not_found' });
 
-    const emailHash = keyedHash(config.secrets.hashSecret, `email:${email}`);
+    const emailHash = hashEmail(config.secrets.hashSecret, email);
     const limit = limits.checkEmailRequest({ ip: req.ip, emailHash });
     if (!limit.ok) {
       return reply

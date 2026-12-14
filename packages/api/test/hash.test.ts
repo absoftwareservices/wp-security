@@ -31,3 +31,10 @@ describe('hash', () => {
     expect(keyedHash('s1', 'x')).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+describe('emailHash', () => {
+  it('trims and lowercases, and is the keyed hash of "email:<address>"', async () => {
+    const { emailHash, keyedHash } = await import('../src/security/hash.js');
+    expect(emailHash('s'.repeat(32), '  Ada@Example.ORG ')).toBe(keyedHash('s'.repeat(32), 'email:ada@example.org'));
+  });
+});

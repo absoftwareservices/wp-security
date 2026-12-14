@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppDeps } from '../app.js';
-import { keyedHash, randomId } from '../security/hash.js';
+import { emailHash, randomId } from '../security/hash.js';
 import { parseEmail } from './report.js';
 import { forwardStoredLead } from '../leads/sink.js';
 
@@ -68,7 +68,7 @@ export function leadRoutes(app: FastifyInstance, deps: AppDeps): void {
       findingId: found.id,
       name: cleanName,
       email: address,
-      emailHash: keyedHash(config.secrets.hashSecret, `email:${address}`),
+      emailHash: emailHash(config.secrets.hashSecret, address),
       ...(cleanNote !== '' ? { note: cleanNote } : {}),
       scanUrl: report.target.url,
       scanScore: report.score.value,

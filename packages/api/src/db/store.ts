@@ -91,6 +91,8 @@ export interface Store {
   expire(nowIso: string, retentionDays: number): { scans: number; links: number; emails: number };
   deleteByEmailHash(h: string): { emails: number; leads: number };
   backupTo(file: string): Promise<void>;
+  /** Closes the database. The store is unusable afterwards. */
+  close(): void;
 }
 
 const DAY_MS = 86_400_000;
@@ -344,6 +346,9 @@ export function openStore(path: string, now: () => Date = () => new Date()): Sto
     },
     async backupTo(file) {
       await db.backup(file);
+    },
+    close() {
+      db.close();
     },
   };
 }
