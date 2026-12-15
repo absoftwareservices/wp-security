@@ -28,6 +28,7 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "8080"
+      NODE_OPTIONS: --max-old-space-size=900
       DATA_DIR: /data
       # Caddy is the only proxy; trust only the network below. Fixed here, not in api.env: this
       # value overrides the env file, and it must match the subnet at the bottom of this file.
@@ -41,8 +42,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 768m
-    memswap_limit: 768m
+    # 1300m, not 768m: the daily Wordfence index build peaked at about 570 MB on the live host
+    # and the first start at 768m died with a V8 out-of-memory error (heap cap about 380 MB).
+    mem_limit: 1300m
+    memswap_limit: 1300m
     cpus: 1.5
     pids_limit: 256
     # Explicit resolvers: the host firewall blocks the cloud metadata server, which is
