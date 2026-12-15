@@ -14,7 +14,7 @@ Internal. This lists what has NOT been checked against the real world yet. The a
 
 ## Placeholders to replace
 
-- `EXPLAINER_URL`, `CTA_URL` and `SCORE_DOC_URL` in `packages/core/src/constants.ts` (currently example.com or an assumed GitHub address); the package scope `@absoftware/` and the tool name.
+- `CTA_URL` and `SCORE_DOC_URL` in `packages/core/src/constants.ts` (currently example.com or an assumed GitHub address). `EXPLAINER_URL` is now `https://absoftwareservices.com/wordpress-check`: that page now carries a "For site owners" block and must be live before launch (the report email and the scanner User-Agent link to it); the package scope `@absoftware/` and the tool name.
 - Publishing to npm or GitHub is a separate step the owner approves. `packages/core` and `packages/cli` are marked `"private": true` so nothing can be published by accident: removing that line from both package.json files is a release step.
 
 ## Known limits to keep in mind (from review)
@@ -37,7 +37,7 @@ Internal. `packages/api` and `server/` are tested offline (loopback fake site, f
 
 ### Launch gate
 
-- [ ] Do not launch before Plan 3's report page exists and the emailed link (`PUBLIC_BASE_URL`/report/<token>) points at it (today it returns JSON); the checklist item 'the link opens' must be checked against the real page. Until then only `/report/<token>.html` shows a page.
+- [ ] Set `REPORT_PAGE_URL=https://absoftwareservices.com/wordpress-check/report` in `api.env`, then check the link in a real email: it must be `REPORT_PAGE_URL#<token>` and open the report page with the report showing. Without the variable the link is `PUBLIC_BASE_URL/report/<token>`, which returns JSON (only `/report/<token>.html` shows a page); do not launch in that state.
 
 ### Decisions and accounts
 

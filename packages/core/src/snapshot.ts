@@ -83,6 +83,24 @@ function markerReason(head: string): string | undefined {
   return undefined;
 }
 
+/** Titles of bot-check interstitials, compared lower-cased with trailing dots stripped. Title only, never body text. */
+const INTERSTITIAL_TITLES = new Set([
+  'just a moment',
+  'one moment, please',
+  'checking your browser',
+  'please wait while we verify',
+  'verifying you are human',
+]);
+
+function interstitialReason(head: string): string | undefined {
+  const top = head.slice(0, 4096).replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/.exec(top);
+  if (!m) return undefined;
+  const title = (m[1] ?? '').replace(/\s+/g, ' ').trim().replace(/[.\u2026]+$/, '').trim();
+  if (!INTERSTITIAL_TITLES.has(title)) return undefined;
+  return title === 'just a moment' ? 'a Cloudflare challenge page' : 'a browser-check page';
+}
+
 /** Reason text if the response looks like a firewall or rate-limit answer, else undefined. Plain substring checks only. */
 export function detectBlocked(status: number, headers: Record<string, string>, body: string): string | undefined {
   const h = (name: string): string => (headers[name] ?? '').toLowerCase();
@@ -92,6 +110,8 @@ export function detectBlocked(status: number, headers: Record<string, string>, b
     const m = markerReason(head);
     if (m) return m;
   }
+  const interstitial = interstitialReason(head);
+  if (interstitial) return interstitial;
   if (status === 429) return 'the site is rate-limited (HTTP 429)';
   if (status === 401 || status === 403) return `the site blocked the request (HTTP ${status})`;
   return undefined;

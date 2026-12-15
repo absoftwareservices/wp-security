@@ -77,6 +77,15 @@ describe('buildApp', () => {
     expect(simple.headers['access-control-allow-origin']).toBeUndefined();
   });
 
+  it('exposes Retry-After to the website origin only', async () => {
+    const { app } = make();
+    const ok = await app.inject({ method: 'GET', url: '/healthz', headers: { origin: 'https://www.example.com' } });
+    expect(ok.headers['access-control-allow-origin']).toBe('https://www.example.com');
+    expect(String(ok.headers['access-control-expose-headers']).toLowerCase()).toContain('retry-after');
+    const other = await app.inject({ method: 'GET', url: '/healthz', headers: { origin: 'https://evil.example' } });
+    expect(other.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
   it('answers a CORS preflight for DELETE /report/:token from the website origin only', async () => {
     const { app } = make();
     const token = 'A'.repeat(43);

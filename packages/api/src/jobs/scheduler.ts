@@ -197,6 +197,9 @@ export function createProductionJobs(d: JobDeps): Job[] {
     await d.alert(text);
   }
 
+  /** Consecutive plain failures of the sync (not rate limits, which carry their own backoff). */
+  let syncFailures = 0;
+
   return [
     {
       name: 'vuln-sync',
@@ -213,9 +216,14 @@ export function createProductionJobs(d: JobDeps): Job[] {
           alert: (m) => void alertOnce(SYNC_ALERT_KEY, m).catch(() => {}),
           ...(d.feed ? { feed: d.feed } : {}),
         });
-        // After a failed or rate-limited run, try again after the recorded backoff (1 to 12 hours)
-        // instead of waiting for the next daily tick.
-        if (r.status === 'failed') return { retryInMs: HOUR };
+        // After a failed or rate-limited run, try again sooner than the next daily tick: a lasting
+        // failure backs off 1, 2, 4, 8 then 12 hours and resets after a success.
+        if (r.status === 'failed') {
+          const retryInMs = Math.min(MAX_SYNC_RETRY_MS, HOUR * 2 ** Math.min(syncFailures, 4));
+          syncFailures++;
+          return { retryInMs };
+        }
+        if (r.status === 'updated') syncFailures = 0;
         if (r.status === 'rate_limited') {
           return { retryInMs: Math.min(MAX_SYNC_RETRY_MS, Math.max(HOUR, (r.retryAfterSec ?? 0) * 1000)) };
         }
@@ -242,11 +250,16 @@ export function createProductionJobs(d: JobDeps): Job[] {
       everyMs: 15 * MIN,
       async run() {
         const pending = store.pendingLeads().length;
-        if (pending === 0) return;
-        const forwarded = await retryPendingLeads(store, d.leadSink);
+        const forwarded = pending === 0 ? 0 : await retryPendingLeads(store, d.leadSink);
         const status = d.leadSink.lastStatus?.();
         if (forwarded < pending) {
           d.logger.warn('lead_forward_failed', { pending, failed: pending - forwarded, ...(status !== undefined ? { status } : {}) });
+        }
+        // A lead the receiver refused for good (including at submit time): one alert per lead, fixed
+        // text, no lead data. It is no longer pending, so the stuck-lead alert below never counts it.
+        for (const f of store.failedLeadsToAlert()) {
+          store.markLeadFailureAlerted(f.id);
+          await d.alert(`a lead was refused by the receiver and will not be retried (status ${f.status})`);
         }
         // A lead stuck for over an hour means forwarding is failing for good (wrong token, URL, receiver down).
         const left = store.pendingLeads();

@@ -12,8 +12,8 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 
 | Method | Path | Purpose | Notable statuses |
 |---|---|---|---|
-| POST | `/scan` | Start a scan. Body `{ "url": string, "consent": true, "botToken": string }`. Returns `{ "id" }`; a scan of the same URL inside the cache window returns `{ "id", "cached": true }` | 202 started, 200 cached, 400 bad address or no consent (a private, loopback or otherwise internal address gets the same "That address can't be scanned"), 403 bot check failed, 429 limit (with `Retry-After`), 503 busy (with `Retry-After`) |
-| GET | `/scan/:id` | Scan status: `queued` (with position), `running` (stage, checks done), `done` (summary: score, counts, top 3 findings with all their fields, notes, data freshness) or `failed` | 200, 404 unknown id |
+| POST | `/scan` | Start a scan. Body `{ "url": string, "consent": true, "botToken": string }`. Returns `{ "id" }`; a scan of the same URL inside the cache window returns `{ "id", "cached": true }` | 202 started, 200 cached, 400 bad address or no consent (a private, loopback or otherwise internal address gets the same "That address can't be scanned"), 403 bot check failed, 429 limit (with `Retry-After` and body `retryAfterSeconds`, the same number), 503 busy (same two) |
+| GET | `/scan/:id` | Scan status: `queued` (with position), `running` (stage, checks done), `done` (summary: score, counts, top 3 findings with all their fields, notes, data freshness, `outsideLimits`: the engine's note on what an outside scan cannot see, and, only when `score` is null, `notScored: { reason, checkId }`: why nothing was scored, in the engine's own words, for example `access.blocked`, `access.unreachable`, `detect.wordpress`, `scan.time`) or `failed` | 200, 404 unknown id |
 | POST | `/scan/:id/email` | Ask for the full report by email. Body `{ "email": string }`. The answer is the same whether or not the address asked before | 202, 400 bad address, 404 unknown or unfinished scan, 429 limit |
 | GET | `/report/:token` | The full report as JSON, from the private link in the email | 200, 404 for a guessed, expired, deleted or foreign token (always the same answer) |
 | GET | `/report/:token.html` | The same report as a plain HTML page (core's renderer) | 200, 404 as above |
@@ -23,9 +23,9 @@ Bodies are JSON. Errors have fixed messages: text from a scanned site only ever 
 | GET | `/healthz` | Liveness and vulnerability-data freshness | 200, 503 when a Wordfence key is configured and the snapshot is older than 3 days |
 | GET | `/vuln-index.json` | The slim vulnerability index, **off by default** (`PUBLIC_VULN_INDEX=false`) | 200 when enabled, 404 otherwise |
 
-Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE.
+Report responses, and the answers for unknown or oversized paths, carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`. The HTML report also sets a Content-Security-Policy with `frame-ancestors 'none'`. Cross-origin calls from `WEBSITE_ORIGIN` may use GET, HEAD, POST and DELETE, and may read the `Retry-After` response header (exposed through `Access-Control-Expose-Headers`).
 
-**The emailed report link currently returns JSON.** The link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. The website's report page (a later plan) has to take over that address before the service is launched: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
+**The emailed report link returns JSON unless `REPORT_PAGE_URL` is set.** Without it the link in the email is `PUBLIC_BASE_URL/report/<token>`, which answers with the report as JSON; only the `.html` form returns the HTML page. Set `REPORT_PAGE_URL` to the website's report page (`https://absoftwareservices.com/wordpress-check/report`) so the link becomes `REPORT_PAGE_URL#<token>`: see the API section of [docs/RELEASE-CHECKLIST.md](../../docs/RELEASE-CHECKLIST.md).
 
 ## Abuse limits
 
@@ -73,6 +73,7 @@ Read once at start. A missing or invalid value stops the start and the message n
 | `PORT` | no | `8080` | no | Listen port |
 | `HOST` | no | `0.0.0.0` | no | Listen address |
 | `PUBLIC_BASE_URL` | yes | none | no | Public address of this service; used in report links in emails. `https`, or `http` only for `localhost`, `127.0.0.1` or `[::1]` |
+| `REPORT_PAGE_URL` | no | none | no | The website page that renders the report. When set, the emailed link is `REPORT_PAGE_URL#<token>` (the token in the fragment, never sent to a server). Same rule as `PUBLIC_BASE_URL`: `https`, or `http` only for local hosts; a trailing slash is dropped. Unset: the link is `PUBLIC_BASE_URL/report/<token>` |
 | `WEBSITE_ORIGIN` | yes | none | no | The one origin allowed cross-origin access (`https://...`, or `http://localhost` for local work) |
 | `DATA_DIR` | yes | none | no | Directory for the database, the vulnerability snapshot and backups (mode 0700) |
 | `MAIL_FROM` | yes | none | no | From address for report emails (the domain must be verified at the email provider) |
@@ -86,6 +87,7 @@ Read once at start. A missing or invalid value stops the start and the message n
 | `DENY_DOMAINS` | no | empty | no | Comma-separated domains (and their subdomains) that can never be scanned, for opt-outs. Entries are normalised like scan targets (lower case, `www.` and trailing dot removed, internationalised names as punycode: `bücher.de` matches `xn--bcher-kva.de`); an invalid entry stops the start |
 | `PUBLIC_VULN_INDEX` | no | `false` | no | Serve `/vuln-index.json`. Keep `false` until Wordfence has confirmed in writing |
 | `LEAD_WEBHOOK_URL` | production | none | no | Where leads are posted as JSON (`https`, or local `http` for a test receiver). Without it leads wait in the database |
+| `LEAD_WEBHOOK_FORMAT` | no | `generic` | no | Body sent to `LEAD_WEBHOOK_URL`: `generic` (`{ text, lead }`) or `hq` (HQ's inbound lead fields: name, email, company, phone, website, message, page, hp) |
 | `ALERT_WEBHOOK_URL` | no | none | no | Where operational alerts are posted: vulnerability sync failures, stale vulnerability data, a failed or missing backup, and lead forwarding that has been failing for over an hour (each at most once a day, with fixed text). Without it they are only logged |
 | `WORDFENCE_API_KEY` | no | none | yes | Wordfence Intelligence key for the daily feed download. Without it there is no vulnerability data and reports say so |
 | `PAGESPEED_API_KEY` | no | none | yes | Google PageSpeed Insights key. Without it the shared quota is used |

@@ -42,11 +42,57 @@ export function toWebhookBody(lead: LeadPayload): { text: string; lead: LeadPayl
   return { text: parts.join('\n'), lead };
 }
 
+/** Cuts to at most `max` code points, so a surrogate pair is never split. */
+function cut(v: string, max: number): string {
+  const chars = Array.from(v);
+  return chars.length <= max ? v : chars.slice(0, max).join('');
+}
+
+export type LeadWebhookFormat = 'generic' | 'hq';
+
+export interface HqLeadBody {
+  name: string;
+  email: string;
+  company: string;
+  phone: string;
+  website: string;
+  message: string;
+  page: string;
+  hp: string;
+}
+
+/**
+ * HQ's inbound lead format (`POST /api/inbound/lead`). Plain text, no escaping (HQ stores text and
+ * strips control characters itself). Over-long fields are cut to HQ's limits; never throws.
+ */
+export function toHqBody(lead: LeadPayload): HqLeadBody {
+  const score = lead.scan.score === null ? 'n/a' : String(lead.scan.score);
+  const lines = [
+    `Finding: ${lead.finding.title}`,
+    `Severity: ${lead.finding.severity}`,
+    `Score: ${score}`,
+    `Scanned URL: ${lead.scan.url}`,
+  ];
+  if (lead.note) lines.push(`Note: ${lead.note}`);
+  return {
+    name: cut(lead.name, 200),
+    email: lead.email,
+    company: '',
+    phone: '',
+    // Never the scanned URL: a visitor must not attach themselves to a CRM company by scanning its domain.
+    // The URL is already a labelled line in `message`.
+    website: '',
+    message: cut(lines.join('\n'), 5000),
+    page: '/wordpress-check',
+    hp: '',
+  };
+}
+
 /**
  * Posts one lead as JSON. Never throws; returns false on a missing URL, any
  * error or a non-2xx answer. The token only ever goes in the request header.
  */
-export function createWebhookLeadSink(opts: { url: string | undefined; token?: string }, http: typeof fetch = fetch): LeadSink {
+export function createWebhookLeadSink(opts: { url: string | undefined; token?: string; format?: LeadWebhookFormat }, http: typeof fetch = fetch): LeadSink {
   let last: LeadStatus | undefined;
   return {
     lastStatus: () => last,
@@ -58,7 +104,7 @@ export function createWebhookLeadSink(opts: { url: string | undefined; token?: s
         const res = await http(opts.url, {
           method: 'POST',
           headers,
-          body: JSON.stringify(toWebhookBody(lead)),
+          body: JSON.stringify(opts.format === 'hq' ? toHqBody(lead) : toWebhookBody(lead)),
           signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
           redirect: 'error',
           credentials: 'omit',
@@ -95,6 +141,16 @@ export function createMemoryLeadSink(): MemoryLeadSink {
   return sink;
 }
 
+/**
+ * Only an HQ-side rejection of this specific lead or route is permanent. Everything else (401/403/407
+ * wrong token or proxy, 408, 429, other 4xx, 5xx, network errors) is fixable by the operator or transient,
+ * so the lead stays pending and keeps being retried.
+ */
+const PERMANENT_STATUSES: ReadonlySet<number> = new Set([400, 404, 410, 413, 422]);
+export function isPermanentStatus(status: LeadStatus | undefined): boolean {
+  return typeof status === 'number' && PERMANENT_STATUSES.has(status);
+}
+
 const inFlight = new Set<string>();
 
 /**
@@ -125,6 +181,7 @@ export async function forwardStoredLead(store: Store, sink: LeadSink, row: LeadR
       ok = false;
     }
     if (ok) store.markLeadForwarded(row.id);
+    else if (isPermanentStatus(sink.lastStatus?.())) store.markLeadFailed(row.id, sink.lastStatus?.() as number);
     return ok;
   } finally {
     inFlight.delete(row.id);

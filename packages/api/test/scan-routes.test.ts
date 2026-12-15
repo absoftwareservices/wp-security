@@ -192,7 +192,7 @@ describe('POST /scan and GET /scan/:id', () => {
     expect(res.statusCode).toBe(429);
     expect(res.json().error).toBe('rate_limited');
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
-    expect(res.json().retryAfterSec).toBe(Number(res.headers['retry-after']));
+    expect(res.json().retryAfterSeconds).toBe(Number(res.headers['retry-after']));
     expect(rawScanCount(h)).toBe(5);
     await settle(h);
   });
@@ -204,8 +204,9 @@ describe('POST /scan and GET /scan/:id', () => {
     expect((await post(h, { url: 'b.example.org', consent: true, botToken: 't' })).statusCode).toBe(202);
     const res = await post(h, { url: 'c.example.org', consent: true, botToken: 't' });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'busy', message: 'busy, try again in a few minutes' });
-    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    const wait = Number(res.headers['retry-after']);
+    expect(wait).toBeGreaterThan(0);
+    expect(res.json()).toEqual({ error: 'busy', message: 'busy, try again in a few minutes', retryAfterSeconds: wait });
     expect(rawScanCount(h)).toBe(2);
   });
 

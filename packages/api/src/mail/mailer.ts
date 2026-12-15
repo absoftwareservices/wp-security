@@ -54,8 +54,9 @@ export function createMemoryMailer(): Mailer & { sent: MailMessage[]; failing: b
 }
 
 /** Plain text only: no HTML, no tracking, no links except the report and the explainer page. */
-export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: string; retentionDays: number }): { subject: string; text: string } {
-  const link = `${a.baseUrl.replace(/\/+$/, '')}/report/${a.token}`;
+export function buildReportEmail(a: { baseUrl: string; token: string; mailFrom: string; retentionDays: number; reportPageUrl?: string }): { subject: string; text: string } {
+  // The website's report page reads the token from the URL fragment, which browsers never send to a server.
+  const link = a.reportPageUrl !== undefined ? `${a.reportPageUrl.replace(/\/+$/, '')}#${a.token}` : `${a.baseUrl.replace(/\/+$/, '')}/report/${a.token}`;
   const text = [
     'Hello,',
     '',
@@ -114,7 +115,7 @@ export async function attemptEmail(deps: MailDeps, row: EmailRow): Promise<'sent
 
   const token = randomToken();
   store.createReportLink({ tokenHash: hashToken(token), scanId: scan.id, expiresAt: expiresAt.toISOString() });
-  const { subject, text } = buildReportEmail({ baseUrl: config.publicBaseUrl, token, mailFrom: config.mailFrom, retentionDays: config.retentionDays });
+  const { subject, text } = buildReportEmail({ baseUrl: config.publicBaseUrl, token, mailFrom: config.mailFrom, retentionDays: config.retentionDays, ...(config.reportPageUrl !== undefined ? { reportPageUrl: config.reportPageUrl } : {}) });
   let result: 'sent' | 'failed';
   try {
     result = await mailer.send({ to: row.email, subject, text });

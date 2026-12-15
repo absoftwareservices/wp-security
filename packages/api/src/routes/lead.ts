@@ -3,6 +3,7 @@ import type { AppDeps } from '../app.js';
 import { emailHash, randomId } from '../security/hash.js';
 import { parseEmail } from './report.js';
 import { forwardStoredLead } from '../leads/sink.js';
+import { hqAcceptsEmail } from '../leads/hq-email.js';
 
 const MAX_NAME = 100;
 const MAX_NOTE = 1000;
@@ -42,7 +43,7 @@ export function leadRoutes(app: FastifyInstance, deps: AppDeps): void {
     const cleanName = name.replace(CONTROL, '').replace(INVISIBLE, '').trim();
     const cleanNote = typeof note === 'string' ? note.replace(CONTROL_KEEP_NEWLINE, '').replace(INVISIBLE, '').trim() : '';
     const address = parseEmail(email);
-    if (cleanName.length < 1 || cleanName.length > MAX_NAME || cleanNote.length > MAX_NOTE || address === undefined) {
+    if (cleanName.length < 1 || cleanName.length > MAX_NAME || cleanNote.length > MAX_NOTE || address === undefined || !hqAcceptsEmail(address)) {
       return reply.code(400).send(bad);
     }
     if (scanId.length === 0 || scanId.length > MAX_ID || findingId.length === 0 || findingId.length > MAX_ID * 4) {
@@ -61,7 +62,7 @@ export function leadRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply
         .code(429)
         .header('retry-after', String(limit.retryAfterSec))
-        .send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSec: limit.retryAfterSec });
+        .send({ error: 'rate_limited', message: 'Too many requests, try again later', retryAfterSeconds: limit.retryAfterSec });
     }
 
     // 6. Store first, then forward. A failed forward stays pending for the scheduler.

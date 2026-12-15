@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { ReportSchema, type Report } from '@absoftware/wp-audit-core';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from '../src/db/store.js';
+import { MIGRATIONS } from '../src/db/schema.js';
 import { hashToken, randomToken } from '../src/security/hash.js';
 
 const DAY = 86_400_000;
@@ -379,6 +380,33 @@ describe('backup and schema', () => {
     raw.prepare('UPDATE schema_version SET version = 999').run();
     raw.close();
     expect(() => openStore(file, now)).toThrow('unsupported_schema_version');
+  });
+
+  it('upgrades a database from before the failed-lead columns without losing data', () => {
+    const file = join(dir, 'old-leads.db');
+    const raw = new Database(file);
+    raw.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+    raw.exec(MIGRATIONS[0] as string);
+    raw.exec(MIGRATIONS[1] as string);
+    raw.prepare('INSERT INTO schema_version (version) VALUES (2)').run();
+    const ins = raw.prepare(
+      `INSERT INTO leads (id, scan_id, finding_id, name, email, email_hash, scan_url, scan_score, finding_title, finding_severity, status, created_at)
+       VALUES (?, 's', 'f', 'N', 'a@example.org', 'h', 'https://e.test/', 50, 'T', 'info', ?, '2026-12-13T09:00:00.000Z')`,
+    );
+    ins.run('old-pending', 'pending');
+    ins.run('old-done', 'forwarded');
+    raw.close();
+    const s = openStore(file, now);
+    expect(s.pendingLeads().map((l) => l.id)).toEqual(['old-pending']);
+    s.markLeadFailed('old-pending', 422);
+    expect(s.pendingLeads()).toEqual([]);
+    expect(s.failedLeadsToAlert()).toEqual([{ id: 'old-pending', status: 422 }]);
+    s.markLeadFailureAlerted('old-pending');
+    expect(s.failedLeadsToAlert()).toEqual([]);
+    const check = new Database(file);
+    expect((check.prepare('SELECT COUNT(*) AS c FROM leads').get() as { c: number }).c).toBe(2);
+    expect((check.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(MIGRATIONS.length);
+    check.close();
   });
 
   it('reopening a file database keeps data and applies migrations once', () => {

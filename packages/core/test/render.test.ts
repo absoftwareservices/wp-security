@@ -48,6 +48,10 @@ describe('shared content', () => {
     expect(renderText(sample)).toContain(SCORE_DOC_URL);
   });
 
+  it('points the score link at the real repository', () => {
+    expect(SCORE_DOC_URL).toBe('https://github.com/absoftwareservices/wp-security#how-the-score-works');
+  });
+
   it('prints a notice shared by two findings once', () => {
     const t = renderText(sample, { color: false });
     expect(t.split('Copyright 2012-2026 Defiant Inc.').length - 1).toBe(1);

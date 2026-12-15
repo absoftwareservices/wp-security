@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { buildIndex } from '@absoftware/wp-audit-core';
 import { tmpdir } from 'node:os';
@@ -430,5 +430,268 @@ describe('describeStartupFailure', () => {
   it('keeps the variable-name-only text for configuration errors', () => {
     expect(describeStartupFailure(new ConfigError(['HASH_SECRET']))).toBe('Invalid configuration: HASH_SECRET');
     expect(describeStartupFailure(new MissingSecretError('RESEND_API_KEY'))).toBe('Missing required environment variable: RESEND_API_KEY');
+  });
+});
+
+const H = 3600_000;
+const T0 = new Date('2026-12-13T10:00:00.000Z');
+const at = (ms: number) => new Date(T0.getTime() + ms);
+
+describe('backup alert paths', () => {
+  async function setup() {
+    const e = env({ ALERT_WEBHOOK_URL: HOOK });
+    const w = webhook();
+    const m = await make(e, overrides({ alertHttp: w.http }));
+    return { ...m, w, dir: join(e.DATA_DIR, 'backups') };
+  }
+  const texts = (w: ReturnType<typeof webhook>) => w.calls.map((c) => JSON.parse(c.body).text);
+
+  /** Makes the backup job fail: a regular file where the backups directory should be. */
+  function breakBackups(dir: string) {
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(dir, 'not a directory');
+  }
+
+  it('a failing backup raises one "backup failed" alert; a second failure within 24 h raises none, one after 24 h does', async () => {
+    const { rt, w, dir, set } = await setup();
+    breakBackups(dir);
+    await rt.scheduler.runNow('backup');
+    expect(texts(w)).toEqual(['backup failed']);
+    set(at(23 * H));
+    await rt.scheduler.runNow('backup');
+    expect(texts(w)).toEqual(['backup failed']);
+    set(at(25 * H));
+    await rt.scheduler.runNow('backup');
+    expect(texts(w)).toEqual(['backup failed', 'backup failed']);
+  });
+
+  it('a healthy backup raises no alert', async () => {
+    const { rt, w, lines } = await setup();
+    await rt.scheduler.runNow('backup');
+    expect(w.calls).toHaveLength(0);
+    expect(alertLines(lines)).toHaveLength(0);
+  });
+
+  it('runAtStart: backs up at start when today\'s file is missing, not when it exists', async () => {
+    const missing = env();
+    const a = await make(missing);
+    await a.rt.start();
+    await a.rt.scheduler.stop();
+    expect(readdirSync(join(missing.DATA_DIR, 'backups'))).toEqual(['2026-12-13.sqlite']);
+
+    const present = env();
+    mkdirSync(join(present.DATA_DIR, 'backups'), { recursive: true });
+    writeFileSync(join(present.DATA_DIR, 'backups', '2026-12-13.sqlite'), 'sentinel');
+    const b = await make(present);
+    await b.rt.start();
+    await b.rt.scheduler.stop();
+    expect(readFileSync(join(present.DATA_DIR, 'backups', '2026-12-13.sqlite'), 'utf8')).toBe('sentinel'); // not overwritten
+  });
+
+  it('a newest backup older than 36 h raises the staleness alert once a day; a fresh one raises none', async () => {
+    const { rt, w, dir, set } = await setup();
+    await rt.scheduler.runNow('backup');
+    const [file] = readdirSync(dir);
+    const mtime = statSync(join(dir, file!)).mtimeMs; // the file system's clock; the fake clock is compared against it
+    set(new Date(mtime + 35 * H));
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(0);
+    set(new Date(mtime + 37 * H));
+    await rt.scheduler.runNow('backup-staleness');
+    expect(texts(w)).toEqual(['backup failed']);
+    set(new Date(mtime + 40 * H)); // same day window
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(1);
+    set(new Date(mtime + 62 * H)); // more than 24 h after the first alert
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it('with no backup at all, a young process stays quiet and one older than 36 h alerts', async () => {
+    const { rt, w, set } = await setup();
+    set(at(35 * H));
+    await rt.scheduler.runNow('backup-staleness');
+    expect(w.calls).toHaveLength(0);
+    set(at(37 * H));
+    await rt.scheduler.runNow('backup-staleness');
+    expect(texts(w)).toEqual(['backup failed']);
+  });
+});
+
+describe('lead forwarding alert', () => {
+  function addLead(rt: Runtime) {
+    const id = 'e'.repeat(22);
+    rt.store.createScan({ id, url: 'https://example.com/', hostKey: 'example.com', ipHash: 'h', toolVersion: '1', status: 'queued' });
+    rt.store.finishScan(id, makeReport());
+    rt.store.addLead({
+      id: 'lead-stale', scanId: id, findingId: 'a', name: 'Secret Name', email: 'x@example.org', emailHash: emailHash(baseEnv.HASH_SECRET, 'x@example.org'),
+      scanUrl: 'https://example.com/', scanScore: 70, findingTitle: 'T', findingSeverity: 'info', status: 'pending',
+    } as never);
+  }
+  async function setup(sink = createMemoryLeadSink()) {
+    const w = webhook();
+    const m = await make(env({ ALERT_WEBHOOK_URL: HOOK }), overrides({ alertHttp: w.http, leadSink: sink }));
+    return { ...m, w, sink };
+  }
+  const texts = (w: ReturnType<typeof webhook>) => w.calls.map((c) => JSON.parse(c.body).text);
+
+  it('a lead pending over an hour raises one alert with the count and last status and no lead data; none for a fresh lead', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = 503;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt); // created at T0
+    set(at(30 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(0); // fresh: pending for 30 minutes only
+    set(at(61 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual(['lead forwarding is failing: 1 pending (last status 503)']);
+    const body = w.calls[0]!.body;
+    for (const secret of ['Secret Name', 'example.org', 'x@', 'example.com', 'lead-stale']) expect(body).not.toContain(secret);
+    // dedupe: another run inside 24 h raises none
+    set(at(90 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(1);
+    set(at(26 * H));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it('a network failure is reported as such', async () => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt);
+    set(at(2 * H));
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual(['lead forwarding is failing: 1 pending (last status network)']);
+  });
+
+  it.each([401, 403, 407])('a %i answer stays pending and still raises the "lead forwarding is failing" alert with the status, then delivers once fixed', async (status) => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = status;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt);
+    set(at(30 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(0);
+    expect(rt.store.pendingLeads()).toHaveLength(1);
+    expect(rt.store.failedLeadsToAlert()).toEqual([]);
+    set(at(61 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual([`lead forwarding is failing: 1 pending (last status ${status})`]);
+    sink.fail = false; // operator fixed the token
+    set(at(90 * 60_000));
+    await rt.scheduler.runNow('lead-retry');
+    expect(sink.sent).toHaveLength(1);
+    expect(rt.store.pendingLeads()).toHaveLength(0);
+  });
+
+  it.each([400, 422])('a permanent %i failure raises one fixed alert per lead without lead data, is never counted as pending, and is not retried', async (status) => {
+    const sink = createMemoryLeadSink();
+    sink.fail = true;
+    sink.failStatus = status;
+    const { rt, w, set } = await setup(sink);
+    addLead(rt);
+    await rt.scheduler.runNow('lead-retry');
+    expect(texts(w)).toEqual([`a lead was refused by the receiver and will not be retried (status ${status})`]);
+    const body = w.calls[0]!.body;
+    for (const secret of ['Secret Name', 'example.org', 'x@', 'example.com', 'lead-stale']) expect(body).not.toContain(secret);
+    set(at(3 * H));
+    sink.fail = false;
+    await rt.scheduler.runNow('lead-retry');
+    set(at(30 * H));
+    await rt.scheduler.runNow('lead-retry');
+    expect(w.calls).toHaveLength(1); // one alert per lead, no pending-lead alert
+    expect(sink.sent).toHaveLength(0); // never retried
+    expect(rt.store.pendingLeads()).toHaveLength(0);
+  });
+
+  it('no alert while forwarding succeeds, even for an old lead', async () => {
+    const { rt, w, sink, set } = await setup();
+    addLead(rt);
+    set(at(3 * H));
+    await rt.scheduler.runNow('lead-retry');
+    expect(sink.sent).toHaveLength(1);
+    expect(w.calls).toHaveLength(0);
+  });
+});
+
+describe('vuln-sync retry and alert dedupe', () => {
+  function fakeTimers() {
+    const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+    const setTimer = (fn: () => void, ms: number) => {
+      const t = { fn, ms, cancelled: false };
+      timers.push(t);
+      return () => {
+        t.cancelled = true;
+      };
+    };
+    return { setTimer, live: () => timers.filter((t) => !t.cancelled) };
+  }
+  const failing = () => {
+    throw new Error('boom');
+  };
+
+  it('repeated failures back off 1, 2, 4, 8 then 12 h; a success resets to 1 h', async () => {
+    const ft = fakeTimers();
+    let ok = false;
+    const feed = vi.fn(async () => {
+      if (!ok) failing();
+      return sampleFeed();
+    });
+    const w = webhook();
+    const { rt, set } = await make(env({ WORDFENCE_API_KEY: KEY, ALERT_WEBHOOK_URL: HOOK }), overrides({ feed: feed as never, setTimer: ft.setTimer, alertHttp: w.http }));
+    const followUp = () => ft.live().filter((t) => t.ms !== DAY_MS).map((t) => t.ms / H);
+    let clock = 0;
+    const seq: number[][] = [];
+    for (let i = 0; i < 7; i++) {
+      set(at(clock));
+      await rt.scheduler.runNow('vuln-sync');
+      seq.push(followUp());
+      clock += 13 * H;
+    }
+    expect(seq).toEqual([[1], [2], [4], [8], [12], [12], [12]]);
+    ok = true;
+    await rt.scheduler.runNow('vuln-sync');
+    expect(followUp()).toEqual([]); // success: no follow-up
+    ok = false;
+    // a fresh failure after the success starts again at 1 h
+    set(at(clock + 2 * DAY_MS));
+    await rt.scheduler.runNow('vuln-sync');
+    expect(followUp()).toEqual([1]);
+  });
+
+  it('a follow-up fires the job again and the sync alert goes out once per day', async () => {
+    const ft = fakeTimers();
+    const feed = vi.fn(async () => failing());
+    const w = webhook();
+    const { rt, set } = await make(env({ WORDFENCE_API_KEY: KEY, ALERT_WEBHOOK_URL: HOOK }), overrides({ feed: feed as never, setTimer: ft.setTimer, alertHttp: w.http }));
+    await rt.scheduler.runNow('vuln-sync');
+    const retry = ft.live().find((t) => t.ms === H)!;
+    expect(retry).toBeDefined();
+    set(at(H));
+    retry.fn(); // the one-off follow-up
+    await rt.scheduler.stop();
+    expect(feed).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(w.calls).toHaveLength(1)); // two failures within a day, one alert
+    expect(JSON.parse(w.calls[0]!.body).text).toBe('Wordfence vulnerability sync failed (unknown); the last good snapshot is still in use.');
+  });
+
+  it('a failure more than a day later alerts again', async () => {
+    const feed = vi.fn(async () => failing());
+    const w = webhook();
+    const { rt, set } = await make(env({ WORDFENCE_API_KEY: KEY, ALERT_WEBHOOK_URL: HOOK }), overrides({ feed: feed as never, alertHttp: w.http }));
+    await rt.scheduler.runNow('vuln-sync');
+    await vi.waitFor(() => expect(w.calls).toHaveLength(1));
+    set(at(23 * H));
+    await rt.scheduler.runNow('vuln-sync');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(w.calls).toHaveLength(1);
+    set(at(25 * H));
+    await rt.scheduler.runNow('vuln-sync');
+    await vi.waitFor(() => expect(w.calls).toHaveLength(2));
   });
 });
